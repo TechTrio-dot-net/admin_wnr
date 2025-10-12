@@ -1,25 +1,42 @@
-import { initializeApp, getApps } from "firebase/app";
-import { getAuth } from "firebase/auth";
-import { getAnalytics, isSupported } from "firebase/analytics";
+// src/lib/firebaseClient.ts
+import { initializeApp, getApps, getApp } from "firebase/app";
+import {
+  getAuth,
+  initializeAuth,
+  browserLocalPersistence,
+  Auth,
+} from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY!,
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN!,
   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID!,
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET!,
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID!,
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID!,
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID, // optional
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID!,
 };
 
-// Initialize Firebase only once
-export const app = getApps().length ? getApps()[0]! : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-// Analytics should only run in browser + supported
-export let analytics: ReturnType<typeof getAnalytics> | null = null;
-if (typeof window !== "undefined") {
-  isSupported().then((yes) => {
-    if (yes) analytics = getAnalytics(app);
-  });
+let _auth: Auth;
+if (typeof window === "undefined") {
+  // SSR/Node: default auth instance
+  _auth = getAuth(app);
+} else {
+  // Browser: initialize with local persistence for better UX
+  _auth = initializeAuth(app, { persistence: browserLocalPersistence });
+  _auth.languageCode = "en";
+
+  // DEV-ONLY: allow bypassing phone app verification during local development.
+  if (process.env.NODE_ENV === "development") {
+    // Narrow to a shape that *may* expose the internal settings bag.
+    type AuthWithSettings = Auth & {
+      settings?: { appVerificationDisabledForTesting: boolean };
+    };
+    const a = _auth as AuthWithSettings;
+    if (a.settings) {
+      a.settings.appVerificationDisabledForTesting = false; // set true if you want to bypass
+    }
+  }
 }
+
+export const auth = _auth;

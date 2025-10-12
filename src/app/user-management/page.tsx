@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 type Role = "Admin" | "User";
 type Status = "active" | "suspended" | "terminated" | "invited";
+type RowAction = "" | "edit" | "activate" | "suspend" | "terminate" | "delete";
 
 interface User {
   id: string;
@@ -112,9 +113,7 @@ export default function UserManagementPage() {
 
     if (editingUser) {
       setUsers((prev) =>
-        prev.map((u) =>
-          u.id === editingUser.id ? { ...u, ...formData } : u
-        )
+        prev.map((u) => (u.id === editingUser.id ? { ...u, ...formData } : u))
       );
       toast.success("User updated.");
     } else {
@@ -180,7 +179,7 @@ export default function UserManagementPage() {
     });
   };
 
-  const handleRowAction = (action: string, u: User) => {
+  const handleRowAction = (action: RowAction, u: User) => {
     switch (action) {
       case "edit":
         openEdit(u);
@@ -252,7 +251,11 @@ export default function UserManagementPage() {
           />
           <select
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value as any)}
+            onChange={(e) =>
+              setRoleFilter(
+                e.target.value === "all" ? "all" : (e.target.value as Role)
+              )
+            }
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All roles</option>
@@ -261,7 +264,11 @@ export default function UserManagementPage() {
           </select>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
+            onChange={(e) =>
+              setStatusFilter(
+                e.target.value === "all" ? "all" : (e.target.value as Status)
+              )
+            }
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All status</option>
@@ -331,9 +338,9 @@ export default function UserManagementPage() {
                       <div className="inline-flex items-center gap-2">
                         <select
                           aria-label="Row actions"
-                          value="" // keep placeholder after selection
+                          value=""
                           onChange={(e) => {
-                            const val = e.target.value;
+                            const val = e.target.value as RowAction;
                             e.currentTarget.blur();
                             handleRowAction(val, u);
                           }}
@@ -354,7 +361,6 @@ export default function UserManagementPage() {
                           </option>
                           <option value="delete">Delete</option>
                         </select>
-                        {/* (Optional) quick hint */}
                         <span className="text-xs text-muted-foreground hidden xl:inline">
                           Choose an action
                         </span>

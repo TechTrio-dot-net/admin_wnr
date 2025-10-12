@@ -34,6 +34,20 @@ interface Coupon {
 
 type CouponStatus = "Active" | "Scheduled" | "Expired" | "Inactive";
 
+/* ---------- helpers moved outside (stable references) ---------- */
+const todayISO = () => new Date().toISOString().slice(0, 10);
+
+export const statusOf = (c: Coupon): CouponStatus => {
+  if (!c.active) return "Inactive";
+  const now = todayISO();
+  const starts = c.startDate || now;
+  const ends = c.expiryDate || now;
+  if (now < starts) return "Scheduled";
+  if (ends && now > ends) return "Expired";
+  return "Active";
+};
+/* ---------------------------------------------------------------- */
+
 export default function CouponsPage() {
   const [coupons, setCoupons] = useState<Coupon[]>([
     {
@@ -124,20 +138,7 @@ export default function CouponsPage() {
     onConfirm?: () => void;
   }>({ open: false, title: "" });
 
-  const INR = (v: number | undefined) =>
-    `₹${(v ?? 0).toLocaleString("en-IN")}`;
-
-  const todayISO = () => new Date().toISOString().slice(0, 10);
-
-  const statusOf = (c: Coupon): CouponStatus => {
-    if (!c.active) return "Inactive";
-    const now = todayISO();
-    const starts = c.startDate || now;
-    const ends = c.expiryDate || now;
-    if (now < starts) return "Scheduled";
-    if (ends && now > ends) return "Expired";
-    return "Active";
-  };
+  const INR = (v: number | undefined) => `₹${(v ?? 0).toLocaleString("en-IN")}`;
 
   const statusBadge = (s: CouponStatus) => {
     switch (s) {
@@ -157,8 +158,20 @@ export default function CouponsPage() {
     c.type === "percent" ? `${c.discount}% off` : `${INR(c.discount)} off`;
 
   const validityLabel = (c: Coupon) => {
-    const s = c.startDate ? new Date(c.startDate).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
-    const e = c.expiryDate ? new Date(c.expiryDate).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+    const s = c.startDate
+      ? new Date(c.startDate).toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        })
+      : "—";
+    const e = c.expiryDate
+      ? new Date(c.expiryDate).toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        })
+      : "—";
     return `${s} → ${e}`;
   };
 
@@ -257,7 +270,6 @@ export default function CouponsPage() {
       return toast.error("Per-user limit cannot be negative."), false;
 
     return true;
-    // (Applicability validation is kept simple for demo)
   };
 
   const saveCoupon = () => {
@@ -290,6 +302,16 @@ export default function CouponsPage() {
     toast.success(`${c.code} ${c.active ? "disabled" : "enabled"}.`);
   };
 
+  const uniqueCopyCode = (base: string, list: Coupon[]) => {
+    let n = 2;
+    let next = `${base}-COPY`;
+    const existing = new Set(list.map((x) => x.code.toUpperCase()));
+    while (existing.has(next.toUpperCase())) {
+      next = `${base}-COPY-${n++}`;
+    }
+    return next;
+  };
+
   const duplicate = (c: Coupon) => {
     const copy: Coupon = {
       ...c,
@@ -302,16 +324,6 @@ export default function CouponsPage() {
     };
     setCoupons((prev) => [copy, ...prev]);
     toast.success(`Duplicated as ${copy.code}.`);
-  };
-
-  const uniqueCopyCode = (base: string, list: Coupon[]) => {
-    let n = 2;
-    let next = `${base}-COPY`;
-    const existing = new Set(list.map((x) => x.code.toUpperCase()));
-    while (existing.has(next.toUpperCase())) {
-      next = `${base}-COPY-${n++}`;
-    }
-    return next;
   };
 
   const remove = (c: Coupon) => {
@@ -367,7 +379,9 @@ export default function CouponsPage() {
           />
           <select
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as any)}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+              setTypeFilter(e.target.value as "all" | CouponType)
+            }
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All types</option>
@@ -376,7 +390,9 @@ export default function CouponsPage() {
           </select>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+              setStatusFilter(e.target.value as "all" | CouponStatus)
+            }
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All status</option>

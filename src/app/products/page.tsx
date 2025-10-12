@@ -1,24 +1,124 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { fetchProducts, addProduct, deleteProduct, Product } from "@/lib/api";
-import { toast } from "sonner"; // ⬅️ toasts
+import Image from "next/image";
+import { fetchProducts, deleteProduct, type Product } from "@/lib/api";
+import { getCategories } from "@/lib/api";
+import { toast } from "sonner";
+
+/** Normalize API base; allow fallback to Next.js rewrite (/api → backend) */
+const RAW_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
+const API_BASE = RAW_BASE.replace(/\/+$/, "");
+const buildUrl = (p: string) => {
+  const path = p.startsWith("/") ? p : `/${p}`;
+  if (API_BASE) return `${API_BASE}${path}`;
+  // Fallback requires next.config.js rewrite for /api/* → backend
+  return `${window.location.origin}/api${path}`;
+};
+
+type Status = "active" | "inactive" | "draft";
+
+/** Minimal category shape needed here (avoids `never` if upstream type is too narrow) */
+type CategoryLite = { _id: string; name: string };
+
+/** Accept a few common product shapes without `any` */
+type ProductLike = Omit<Product, "category" | "images" | "id"> & {
+  _id?: string;
+  id?: string;
+  status: Status | string;
+  category?: string | { _id?: string; id?: string; name?: string };
+  images?: Array<string | { url?: string }>;
+};
+
+type NewProductState = {
+  name: string;
+  price: number;
+  category: string; // Category _id
+  stock: number;
+  status: Status;
+  files: File[];
+};
+
+function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return "Unexpected error";
+  }
+}
+
+function getId(p: ProductLike): string {
+  return p._id ?? p.id ?? "";
+}
+
+function getCategoryName(p: ProductLike): string {
+  const c = p.category;
+  if (!c) return "";
+  if (typeof c === "string") return c;
+  return c.name ?? c._id ?? c.id ?? "";
+}
+
+function getPrimaryImageUrl(p: ProductLike): string | null {
+  const imgs =
+    Array.isArray(p.images) ? (p.images as Array<string | { url?: string }>) : [];
+  const first: string | { url?: string } | undefined = imgs[0];
+  if (!first) return null;
+  return typeof first === "string" ? first : first.url ?? null;
+}
+
+async function readError(res: Response): Promise<string> {
+  try {
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text) as { error?: string; message?: string };
+      return json.error || json.message || text || `${res.status}`;
+    } catch {
+      return text || `${res.status}`;
+    }
+  } catch {
+    return `${res.status}`;
+  }
+}
 
 export default function ProductsPage() {
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<ProductLike[]>([]);
+  const [categories, setCategories] = useState<CategoryLite[]>([]);
   const [loading, setLoading] = useState(true);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | Status>("all");
 
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [newProduct, setNewProduct] = useState<NewProductState>({
+    name: "",
+    price: 0,
+    category: "",
+    stock: 0,
+    status: "active",
+    files: [],
+  });
+
+  // Previews
+  const previews = useMemo(
+    () => newProduct.files.map((f) => URL.createObjectURL(f)),
+    [newProduct.files]
+  );
+  useEffect(() => {
+    return () => previews.forEach((u) => URL.revokeObjectURL(u));
+  }, [previews]);
+
+  // Load products
   useEffect(() => {
     const loadProducts = async () => {
       try {
         const data = await fetchProducts();
-        setProducts(data);
-      } catch (error) {
-        console.error("Failed to fetch products:", error);
+        setProducts(data as ProductLike[]);
+      } catch (e) {
+        console.error("Failed to fetch products:", e);
         toast.error("Failed to fetch products.");
       } finally {
         setLoading(false);
@@ -27,94 +127,140 @@ export default function ProductsPage() {
     loadProducts();
   }, []);
 
-  const filteredProducts = products.filter((product) => {
-    const matchesSearch = product.name.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesCategory = categoryFilter === "all" || product.category === categoryFilter;
-    const matchesStatus = statusFilter === "all" || product.status === statusFilter;
-    return matchesSearch && matchesCategory && matchesStatus;
-  });
-
-  const categories = Array.from(new Set(products.map((p) => p.category)));
-
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [newProduct, setNewProduct] = useState<Omit<Product, "id">>({
-    name: "",
-    price: 0,
-    category: "",
-    stock: 0,
-    status: "active",
-    images: [],
-  });
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-
-    const allowedTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-    let rejected = 0;
-    Array.from(files).forEach((file) => {
-      if (!allowedTypes.includes(file.type)) {
-        rejected++;
-        return;
+  // Load categories (coerce to CategoryLite to avoid `never`)
+  useEffect(() => {
+    const loadCategories = async () => {
+      try {
+        const data = await getCategories();
+        const safe = (Array.isArray(data) ? data : []).map((c) => ({
+          _id: (c as { _id?: string })._id ?? "",
+          name: (c as { name?: string }).name ?? "",
+        })) as CategoryLite[];
+        setCategories(safe);
+      } catch (e) {
+        console.error("Failed to load categories:", e);
+        toast.error("Failed to fetch categories.");
       }
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setNewProduct((prev) => ({
-            ...prev,
-            images: [...prev.images, event.target!.result as string],
-          }));
-        }
-      };
-      reader.readAsDataURL(file);
+    };
+    loadCategories();
+  }, []);
+
+  // Filtered lists
+  const categoryOptions = useMemo(
+    () => categories.map((c) => c.name),
+    [categories]
+  );
+
+  const filteredProducts = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    return products.filter((p) => {
+      const matchesSearch = p.name?.toLowerCase().includes(q);
+      const catName = getCategoryName(p);
+      const matchesCategory =
+        categoryFilter === "all" || catName.toLowerCase() === categoryFilter.toLowerCase();
+      const matchesStatus = statusFilter === "all" || p.status === statusFilter;
+      return matchesSearch && matchesCategory && matchesStatus;
+    });
+  }, [products, searchTerm, categoryFilter, statusFilter]);
+
+  // File selection
+  function onModalFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const allowed = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"];
+    const picked: File[] = [];
+    let rejected = 0;
+
+    Array.from(files).forEach((f) => {
+      if (!allowed.includes(f.type)) rejected++;
+      else picked.push(f);
     });
 
-    if (rejected > 0) {
-      toast.warning(`${rejected} file(s) skipped — only JPG, PNG, GIF, WebP allowed.`);
-    } else {
-      toast.success(`${files.length} image(s) selected.`);
-    }
-  };
+    setNewProduct((prev) => ({ ...prev, files: [...prev.files, ...picked] }));
 
-  const handleAddProduct = async () => {
+    if (rejected > 0) {
+      toast.warning(`${rejected} file(s) skipped — only JPG/PNG/GIF/WebP/AVIF allowed.`);
+    }
+    if (picked.length > 0) toast.success(`${picked.length} image(s) selected.`);
+
+    e.currentTarget.value = "";
+  }
+
+  function removeSelectedFile(idx: number) {
+    setNewProduct((prev) => ({
+      ...prev,
+      files: prev.files.filter((_, i) => i !== idx),
+    }));
+  }
+
+  // Create Product
+  async function handleAddProduct() {
     try {
-      // (Optional) quick validations
       if (!newProduct.name.trim()) return toast.warning("Please enter a product name.");
       if (!newProduct.category.trim()) return toast.warning("Please select a category.");
       if (newProduct.price <= 0) return toast.warning("Price must be greater than 0.");
+      if (!Number.isInteger(newProduct.stock) || newProduct.stock < 0)
+        return toast.warning("Stock must be a non-negative integer.");
+      if (newProduct.files.length < 3 || newProduct.files.length > 5)
+        return toast.warning("Please attach 3–5 product images.");
 
-      const addedProduct = await addProduct(newProduct);
-      setProducts((prev) => [...prev, addedProduct]);
+      const fd = new FormData();
+      fd.append("name", newProduct.name.trim());
+      fd.append("price", String(newProduct.price));
+      fd.append("category", newProduct.category.trim());
+      fd.append("stock", String(newProduct.stock));
+      fd.append("status", newProduct.status);
+      newProduct.files.forEach((f) => fd.append("images", f));
+
+      const url = buildUrl("/products");
+      const res = await fetch(url, { method: "POST", body: fd });
+      if (!res.ok) throw new Error(await readError(res));
+      const created = (await res.json()) as ProductLike;
+
+      const first =
+        Array.isArray(created.images) && created.images.length > 0
+          ? created.images[0]
+          : undefined;
+      const imgUrl = typeof first === "string" ? first : first?.url;
+      if (imgUrl) toast.success("Uploaded to Cloudinary ✅");
+
+      setProducts((prev) => [...prev, created]);
       setIsAddModalOpen(false);
-      setNewProduct({ name: "", price: 0, category: "", stock: 0, status: "active", images: [] });
+      setNewProduct({
+        name: "",
+        price: 0,
+        category: "",
+        stock: 0,
+        status: "active",
+        files: [],
+      });
       toast.success("Product added successfully.");
-    } catch (error) {
-      console.error("Failed to add product:", error);
-      toast.error("Failed to add product. Please try again.");
+    } catch (e) {
+      console.error("Failed to add product:", e);
+      toast.error(errorMessage(e) || "Failed to add product. Please try again.");
     }
-  };
+  }
 
-  const handleDeleteProduct = async (productId: string) => {
-    // keeping confirm for safety; if you want a toast-based confirm, say the word.
-    if (window.confirm("Are you sure you want to delete this product?")) {
-      try {
-        await deleteProduct(productId);
-        setProducts((prev) => prev.filter((p) => p.id !== productId));
-        toast.success("Product deleted.");
-      } catch (error) {
-        console.error("Failed to delete product:", error);
-        toast.error("Failed to delete product. Please try again.");
-      }
+  async function handleDeleteProduct(productId: string) {
+    if (!window.confirm("Are you sure you want to delete this product?")) return;
+    try {
+      await deleteProduct(productId);
+      setProducts((prev) => prev.filter((p) => getId(p) !== productId));
+      toast.success("Product deleted.");
+    } catch (e) {
+      console.error("Failed to delete product:", e);
+      toast.error("Failed to delete product. Please try again.");
     }
-  };
+  }
 
   if (loading) {
     return (
-      <div className="p-2 sm:p-3 md:p-4 lg:p-5 xl:p-6">
+      <div className="p-6">
         <div className="animate-pulse space-y-4">
-          <div className="h-6 sm:h-8 bg-muted rounded w-1/3"></div>
-          <div className="h-10 sm:h-12 bg-muted rounded"></div>
-          <div className="h-48 sm:h-64 bg-muted rounded"></div>
+          <div className="h-8 bg-muted rounded w-1/3" />
+          <div className="h-10 bg-muted rounded" />
+          <div className="h-48 bg-muted rounded" />
         </div>
       </div>
     );
@@ -122,37 +268,35 @@ export default function ProductsPage() {
 
   return (
     <>
-      <div className="p-2 sm:p-3 md:p-4 lg:p-5 xl:p-6 space-y-4 sm:space-y-5 md:space-y-6">
+      <div className="p-6 space-y-6">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
-          <h1 className="text-lg sm:text-xl md:text-2xl lg:text-3xl xl:text-4xl font-bold text-foreground">
-            Products
-          </h1>
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <h1 className="text-2xl font-bold text-foreground">Products</h1>
           <button
             onClick={() => setIsAddModalOpen(true)}
-            className="w-full sm:w-auto bg-primary text-primary-foreground px-3 sm:px-4 md:px-5 lg:px-6 py-2 rounded-lg font-medium hover:opacity-90 transition text-sm sm:text-base shadow-sm"
+            className="w-full sm:w-auto bg-primary text-primary-foreground px-5 py-2 rounded-lg font-medium hover:opacity-90 transition shadow-sm"
           >
             Add Product
           </button>
         </div>
 
         {/* Filters */}
-        <div className="bg-card shadow rounded-lg p-3 sm:p-4 border border-border">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+        <div className="bg-card shadow rounded-lg p-4 border border-border">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <input
               type="text"
               placeholder="Search by name..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
+              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm"
             />
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
-              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
+              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm"
             >
               <option value="all">All Categories</option>
-              {categories.map((c) => (
+              {categoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -160,172 +304,211 @@ export default function ProductsPage() {
             </select>
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
+              onChange={(e) => setStatusFilter(e.target.value as "all" | Status)}
+              className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm"
             >
               <option value="all">All Status</option>
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
+              <option value="draft">Draft</option>
             </select>
           </div>
         </div>
 
-        {/* Products Table */}
+        {/* Product Table */}
         <div className="hidden sm:block bg-card shadow rounded-lg border border-border overflow-x-auto">
-          <div className="w-full">
-            <table className="w-full table-auto text-sm">
-              <thead className="bg-muted/60">
-                <tr className="text-muted-foreground">
-                  <th className="px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Product</th>
-                  <th className="px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Price</th>
-                  <th className="hidden md:table-cell px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Category</th>
-                  <th className="hidden md:table-cell px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Stock</th>
-                  <th className="px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Status</th>
-                  <th className="px-3 sm:px-4 py-2 text-left font-medium uppercase tracking-wider whitespace-nowrap">Actions</th>
+          <table className="w-full table-auto text-sm">
+            <thead className="bg-muted/60 text-muted-foreground">
+              <tr>
+                <th className="px-4 py-2 text-left">Image</th>
+                <th className="px-4 py-2 text-left">Product</th>
+                <th className="px-4 py-2 text-left">Price</th>
+                <th className="px-4 py-2 text-left">Category</th>
+                <th className="px-4 py-2 text-left">Stock</th>
+                <th className="px-4 py-2 text-left">Status</th>
+                <th className="px-4 py-2 text-left">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filteredProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-muted-foreground">
+                    No products found
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filteredProducts.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-6 text-center text-muted-foreground">No products found</td>
-                  </tr>
-                )}
-                {filteredProducts.map((product) => (
-                  <tr key={product.id} className="hover:bg-muted/40">
-                    <td className="px-3 sm:px-4 py-3 whitespace-nowrap text-sm sm:text-base font-medium text-foreground">{product.name}</td>
-                    <td className="px-3 sm:px-4 py-3 whitespace-nowrap text-sm sm:text-base text-foreground">₹{product.price.toLocaleString()}</td>
-                    <td className="hidden md:table-cell px-3 sm:px-4 py-3 whitespace-nowrap text-sm sm:text-base text-foreground">{product.category}</td>
-                    <td className="hidden md:table-cell px-3 sm:px-4 py-3 whitespace-nowrap text-sm sm:text-base text-foreground">
-                      <span className={product.stock < 10 ? "text-red-600 dark:text-red-400 font-medium" : ""}>{product.stock}</span>
-                    </td>
-                    <td className="px-3 sm:px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full border ${
-                          product.status === "active"
-                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
-                            : "bg-muted text-muted-foreground border-border"
-                        }`}
-                      >
-                        {product.status}
-                      </span>
-                    </td>
-                    <td className="px-3 sm:px-4 py-3 whitespace-nowrap">
-                      <div className="flex flex-col sm:flex-row gap-1 sm:gap-2">
-                        <Link href={`/products/${product.id}`} className="text-primary hover:opacity-90 text-sm sm:text-base font-medium">
+              ) : (
+                filteredProducts.map((p) => {
+                  const imgUrl = getPrimaryImageUrl(p);
+                  const pid = getId(p);
+                  return (
+                    <tr key={pid}>
+                      <td className="px-4 py-3">
+                        {imgUrl ? (
+                          <Image
+                            src={imgUrl}
+                            alt={p.name}
+                            width={40}
+                            height={40}
+                            className="h-10 w-10 object-cover rounded-md border"
+                            unoptimized
+                          />
+                        ) : (
+                          <div className="h-10 w-10 border border-dashed grid place-items-center text-xs text-muted-foreground rounded-md">
+                            N/A
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">{p.name}</td>
+                      <td className="px-4 py-3">₹{Number(p.price || 0).toLocaleString()}</td>
+                      <td className="px-4 py-3">{getCategoryName(p) || "—"}</td>
+                      <td className="px-4 py-3">{p.stock}</td>
+                      <td className="px-4 py-3">{p.status}</td>
+                      <td className="px-4 py-3 flex gap-2">
+                        <Link href={`/products/${pid}`} className="text-primary font-medium">
                           Edit
                         </Link>
-                        <button onClick={() => handleDeleteProduct(product.id)} className="text-red-600 dark:text-red-400 hover:opacity-90 text-sm sm:text-base font-medium">
+                        <button
+                          onClick={() => handleDeleteProduct(pid)}
+                          className="text-red-600 font-medium"
+                        >
                           Delete
                         </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Cards (mobile) */}
-        <div className="sm:hidden space-y-4">
-          {filteredProducts.length === 0 ? (
-            <div className="bg-card shadow rounded-lg border border-border p-6 text-center text-muted-foreground">No products found</div>
-          ) : (
-            filteredProducts.map((product) => (
-              <div key={product.id} className="bg-card shadow rounded-lg border border-border p-4">
-                <div className="flex justify-between items-start mb-3">
-                  <h3 className="text-sm font-medium text-foreground">{product.name}</h3>
-                  <span
-                    className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full border ${
-                      product.status === "active"
-                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
-                        : "bg-muted text-muted-foreground border-border"
-                    }`}
-                  >
-                    {product.status}
-                  </span>
-                </div>
-                <div className="space-y-2 text-sm text-muted-foreground">
-                  <p><strong className="text-foreground">Price:</strong> ₹{product.price.toLocaleString()}</p>
-                  <p><strong className="text-foreground">Category:</strong> {product.category}</p>
-                  <p>
-                    <strong className="text-foreground">Stock:</strong>{" "}
-                    <span className={product.stock < 10 ? "text-red-600 dark:text-red-400 font-medium" : ""}>{product.stock}</span>
-                  </p>
-                </div>
-                <div className="flex gap-3 mt-4">
-                  <Link href={`/products/${product.id}`} className="flex-1 bg-primary text-primary-foreground px-3 py-2 rounded-md font-medium hover:opacity-90 text-center text-sm">
-                    Edit
-                  </Link>
-                  <button onClick={() => handleDeleteProduct(product.id)} className="flex-1 bg-red-600 text-white px-3 py-2 rounded-md font-medium hover:bg-red-700 text-sm">
-                    Delete
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
       {/* Add Product Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
-          <div className="bg-card text-card-foreground rounded-lg p-4 sm:p-5 md:p-6 w-full max-w-sm sm:max-w-md md:max-w-lg max-h-[90vh] overflow-auto border border-border shadow-lg">
-            <h2 className="text-lg sm:text-xl md:text-2xl font-semibold mb-3 sm:mb-4">Add Product</h2>
-            <div className="space-y-3 sm:space-y-4">
-              {["name", "price", "category", "stock"].map((field, i) => (
-                <div key={i}>
-                  <label className="block text-xs sm:text-sm font-medium text-muted-foreground mb-1 sm:mb-2">
-                    {field.charAt(0).toUpperCase() + field.slice(1)}
-                  </label>
-                  <input
-                    type={field === "price" || field === "stock" ? "number" : "text"}
-                    value={(newProduct as any)[field]}
-                    onChange={(e) =>
-                      setNewProduct({
-                        ...newProduct,
-                        [field]: field === "price" || field === "stock" ? Number(e.target.value) : e.target.value,
-                      })
-                    }
-                    className="w-full px-2 sm:px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
-                  />
-                </div>
-              ))}
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-card text-card-foreground rounded-lg p-5 w-full max-w-md max-h-[90vh] overflow-auto border border-border shadow-lg">
+            <h2 className="text-xl font-semibold mb-4">Add Product</h2>
+
+            <div className="space-y-4">
+              {/* Name */}
               <div>
-                <label className="block text-xs sm:text-sm font-medium text-muted-foreground mb-1 sm:mb-2">Status</label>
+                <label className="block text-sm font-medium mb-1">Name</label>
+                <input
+                  type="text"
+                  value={newProduct.name}
+                  onChange={(e) => setNewProduct((p) => ({ ...p, name: e.target.value }))}
+                  className="w-full px-3 py-2 border rounded-md text-sm"
+                />
+              </div>
+
+              {/* Price */}
+              <div>
+                <label className="block text-sm font-medium mb-1">Price (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.01}
+                  value={newProduct.price}
+                  onChange={(e) =>
+                    setNewProduct((p) => ({ ...p, price: Number(e.target.value) }))
+                  }
+                  className="w-full px-3 py-2 border rounded-md text-sm"
+                />
+              </div>
+
+              {/* Category Dropdown */}
+              <div>
+                <label className="block text-sm font-medium mb-1">Category</label>
+                <select
+                  value={newProduct.category}
+                  onChange={(e) => setNewProduct((p) => ({ ...p, category: e.target.value }))}
+                  className="w-full px-3 py-2 border rounded-md text-sm"
+                >
+                  <option value="">Select a Category</option>
+                  {categories.map((cat) => (
+                    <option key={cat._id} value={cat._id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Stock */}
+              <div>
+                <label className="block text-sm font-medium mb-1">Stock</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={newProduct.stock}
+                  onChange={(e) =>
+                    setNewProduct((p) => ({ ...p, stock: Number(e.target.value) }))
+                  }
+                  className="w-full px-3 py-2 border rounded-md text-sm"
+                />
+              </div>
+
+              {/* Status */}
+              <div>
+                <label className="block text-sm font-medium mb-1">Status</label>
                 <select
                   value={newProduct.status}
-                  onChange={(e) => setNewProduct({ ...newProduct, status: e.target.value as "active" | "inactive" })}
-                  className="w-full px-2 sm:px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
+                  onChange={(e) =>
+                    setNewProduct((p) => ({ ...p, status: e.target.value as Status }))
+                  }
+                  className="w-full px-3 py-2 border rounded-md text-sm"
                 >
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
+                  <option value="draft">Draft</option>
                 </select>
               </div>
+
+              {/* Images */}
               <div>
-                <label className="block text-xs sm:text-sm font-medium text-muted-foreground mb-1 sm:mb-2">Images</label>
+                <label className="block text-sm font-medium mb-1">Images (3–5 required)</label>
                 <input
                   type="file"
                   multiple
                   accept="image/*"
-                  onChange={handleFileChange}
-                  className="w-full px-2 sm:px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm sm:text-base"
+                  onChange={onModalFileChange}
+                  className="w-full text-sm"
                 />
-                {newProduct.images.length > 0 && (
-                  <p className="text-xs sm:text-sm text-muted-foreground mt-1">{newProduct.images.length} image(s) selected</p>
+                {previews.length > 0 && (
+                  <ul className="mt-3 grid grid-cols-3 gap-2">
+                    {previews.map((src, i) => (
+                      <li key={`${src}-${i}`} className="relative border rounded overflow-hidden">
+                        <Image
+                          src={src}
+                          alt={`preview-${i}`}
+                          width={200}
+                          height={200}
+                          className="w-full h-24 object-cover"
+                          unoptimized
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeSelectedFile(i)}
+                          className="absolute top-1 right-1 bg-red-600 text-white text-xs px-1.5 py-0.5 rounded"
+                        >
+                          ✕
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
             </div>
-            <div className="mt-4 sm:mt-5 md:mt-6 flex flex-col sm:flex-row justify-end gap-2 sm:gap-3 md:gap-4">
+
+            <div className="mt-5 flex justify-end gap-3">
               <button
                 onClick={() => setIsAddModalOpen(false)}
-                className="w-full sm:w-auto px-3 sm:px-4 py-2 rounded bg-muted text-foreground hover:bg-muted/80 border border-border text-sm sm:text-base"
+                className="px-4 py-2 bg-muted rounded-md text-sm"
               >
                 Cancel
               </button>
               <button
                 onClick={handleAddProduct}
-                className="w-full sm:w-auto px-3 sm:px-4 py-2 rounded bg-primary text-primary-foreground hover:opacity-90 text-sm sm:text-base"
+                className="px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm"
               >
                 Add
               </button>
@@ -336,6 +519,3 @@ export default function ProductsPage() {
     </>
   );
 }
-
-
-

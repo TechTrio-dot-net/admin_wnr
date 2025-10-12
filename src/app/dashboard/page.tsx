@@ -1,4 +1,4 @@
-// app/page.tsx
+// src/app/dashboard/page.tsx
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -9,8 +9,34 @@ import { fetchDashboardData } from "@/lib/api";
 import { HiCash, HiShoppingCart, HiUsers, HiExclamationCircle } from "react-icons/hi";
 import { useTheme } from "next-themes";
 
+/** Data shape expected by this page & RevenueChart */
+type DashboardData = {
+  totalSales: number;
+  totalOrders: number;
+  totalCustomers: number;
+  lowStockAlerts: number;
+  salesTrend: {
+    labels: string[];
+    data: number[];
+  };
+};
+
+/** Concrete chart dataset types (avoid any) */
+type LineDataset = {
+  label: string;
+  data: number[];
+  borderColor: string;
+  backgroundColor: string;
+  tension?: number;
+  fill?: boolean;
+};
+type ChartSeries = {
+  labels: string[];
+  datasets: LineDataset[];
+};
+
 export default function DashboardPage() {
-  const [dashboardData, setDashboardData] = useState<any>(null);
+  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
 
   const { theme } = useTheme();
@@ -20,7 +46,7 @@ export default function DashboardPage() {
   useEffect(() => {
     const loadData = async () => {
       try {
-        const data = await fetchDashboardData();
+        const data = (await fetchDashboardData()) as DashboardData;
         setDashboardData(data);
       } catch (error) {
         console.error("Failed to fetch dashboard data:", error);
@@ -32,29 +58,27 @@ export default function DashboardPage() {
   }, []);
 
   // ---- theme-driven colors for charts (reads CSS vars) ----
-  const chartData = useMemo(() => {
-    // guard for SSR
+  const chartData = useMemo<ChartSeries>(() => {
     if (!mounted) {
       return { labels: [], datasets: [] };
     }
     const root = getComputedStyle(document.documentElement);
-    // These come from your Tailwind/shadcn theme (see step #3)
     const primary = root.getPropertyValue("--primary").trim() || "#b34725";
     const isDark = (theme ?? "light") === "dark";
-    const fill = isDark ? "0.25" : "0.12"; // alpha
+
+    const background =
+      CSS && "supports" in CSS && CSS.supports("color: color-mix(in srgb, red, blue)")
+        ? `color-mix(in srgb, ${primary} ${isDark ? "30%" : "15%"}, transparent)`
+        : `${primary}1F`; // ~12% alpha as hex fallback
 
     return {
-      labels: dashboardData?.salesTrend?.labels || [],
+      labels: dashboardData?.salesTrend?.labels ?? [],
       datasets: [
         {
           label: "Revenue",
-          data: dashboardData?.salesTrend?.data || [],
+          data: dashboardData?.salesTrend?.data ?? [],
           borderColor: primary,
-          backgroundColor: `color-mix(in srgb, ${primary} ${isDark ? "30%" : "15%"}, transparent)`,
-          // fallback if color-mix unsupported
-          ...(CSS && "supports" in CSS && CSS.supports("color: color-mix(in srgb, red, blue)")
-            ? {}
-            : { backgroundColor: `${primary}1F` /* ~12% alpha hex */ }),
+          backgroundColor: background,
           tension: 0.4,
           fill: true,
         },
@@ -113,6 +137,7 @@ export default function DashboardPage() {
           loading={loading}
         />
       </div>
+
       {/* Quick Actions */}
       <div className="flex flex-wrap gap-4">
         <Link
@@ -149,8 +174,9 @@ export default function DashboardPage() {
           <RevenueChart data={chartData} />
         )}
       </div>
-
-
     </div>
   );
 }
+
+
+

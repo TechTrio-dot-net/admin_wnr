@@ -4,13 +4,23 @@ import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fetchOrders, updateOrder, Order } from "@/lib/api";
 
+/** Extend the API Order locally with optional shipping fields we edit here */
+type ShippingFields = {
+  courier?: string;
+  trackingNumber?: string;
+};
+type OrderWithShipping = Order & ShippingFields;
+
 export default function ShippingPage() {
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<OrderWithShipping[]>([]);
   const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState("all");
+
+  /** filter is "all" or an actual Order status */
+  const [statusFilter, setStatusFilter] = useState<"all" | Order["status"]>("all");
+
   const [editingOrder, setEditingOrder] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [shippingForm, setShippingForm] = useState({
+  const [shippingForm, setShippingForm] = useState<{ courier: string; trackingNumber: string }>({
     courier: "",
     trackingNumber: "",
   });
@@ -19,7 +29,8 @@ export default function ShippingPage() {
     const loadOrders = async () => {
       try {
         const data = await fetchOrders();
-        setOrders(data);
+        // Accept whatever the API returns and treat shipping fields as optional
+        setOrders(data as OrderWithShipping[]);
       } catch (error) {
         console.error("Failed to fetch orders:", error);
         toast.error("Failed to fetch orders.");
@@ -31,7 +42,8 @@ export default function ShippingPage() {
   }, []);
 
   const filteredOrders = useMemo(
-    () => orders.filter(o => statusFilter === "all" || o.status === (statusFilter as any)),
+    () =>
+      orders.filter((o) => (statusFilter === "all" ? true : o.status === statusFilter)),
     [orders, statusFilter]
   );
 
@@ -42,7 +54,7 @@ export default function ShippingPage() {
       year: "numeric",
     });
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: Order["status"]) => {
     switch (status) {
       case "pending":
         return "bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20";
@@ -58,30 +70,37 @@ export default function ShippingPage() {
   };
 
   const handleEditShipping = (orderId: string) => {
-    const order = orders.find(o => o.id === orderId);
+    const order = orders.find((o) => o.id === orderId);
     if (order) {
       setEditingOrder(orderId);
       setShippingForm({
-        courier: (order as any).courier || "",
-        trackingNumber: (order as any).trackingNumber || "",
+        courier: order.courier ?? "",
+        trackingNumber: order.trackingNumber ?? "",
       });
       toast.info(`Editing shipping for #${orderId}`);
     }
   };
 
   const handleSaveShipping = async (orderId: string) => {
-    if (!shippingForm.courier?.trim() || !shippingForm.trackingNumber?.trim()) {
+    if (!shippingForm.courier.trim() || !shippingForm.trackingNumber.trim()) {
       toast.warning("Please fill both courier and tracking number.");
       return;
     }
 
     try {
       setSaving(true);
-      const updatedOrder = await updateOrder(orderId, {
+
+      // The API Order type may not include these fields; cast through unknown to Partial<Order>.
+      const patch: ShippingFields = {
         courier: shippingForm.courier.trim(),
         trackingNumber: shippingForm.trackingNumber.trim(),
-      });
-      setOrders(prev => prev.map(o => (o.id === orderId ? updatedOrder : o)));
+      };
+      const updatedOrder = (await updateOrder(
+        orderId,
+        patch as unknown as Partial<Order>
+      )) as OrderWithShipping;
+
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...updatedOrder } : o)));
       setEditingOrder(null);
       setShippingForm({ courier: "", trackingNumber: "" });
       toast.success(`Shipping info saved for #${orderId}`);
@@ -130,17 +149,17 @@ export default function ShippingPage() {
         <StatCard label="Total Orders" value={orders.length} />
         <StatCard
           label="Pending"
-          value={orders.filter(o => o.status === "pending").length}
+          value={orders.filter((o) => o.status === "pending").length}
           tone="amber"
         />
         <StatCard
           label="Shipped"
-          value={orders.filter(o => o.status === "shipped").length}
+          value={orders.filter((o) => o.status === "shipped").length}
           tone="blue"
         />
         <StatCard
           label="Completed"
-          value={orders.filter(o => o.status === "completed").length}
+          value={orders.filter((o) => o.status === "completed").length}
           tone="emerald"
         />
       </div>
@@ -153,7 +172,7 @@ export default function ShippingPage() {
           </label>
           <select
             value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | Order["status"])}
             className="w-full sm:w-auto px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm"
           >
             <option value="all">All Orders</option>
@@ -196,7 +215,7 @@ export default function ShippingPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filteredOrders.map(order => (
+              {filteredOrders.map((order) => (
                 <tr key={order.id} className="hover:bg-muted/40">
                   <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-sm font-medium text-foreground">
                     {order.id}
@@ -209,7 +228,11 @@ export default function ShippingPage() {
                     {formatDate(order.date)}
                   </td>
                   <td className="px-3 sm:px-6 py-4 whitespace-nowrap">
-                    <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getStatusBadge(order.status)}`}>
+                    <span
+                      className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getStatusBadge(
+                        order.status
+                      )}`}
+                    >
                       {order.status.toUpperCase()}
                     </span>
                   </td>
@@ -218,12 +241,14 @@ export default function ShippingPage() {
                       <input
                         type="text"
                         value={shippingForm.courier}
-                        onChange={e => setShippingForm({ ...shippingForm, courier: e.target.value })}
+                        onChange={(e) =>
+                          setShippingForm({ ...shippingForm, courier: e.target.value })
+                        }
                         className="w-full px-2 py-1 bg-background text-foreground border border-border rounded text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                         placeholder="Courier name"
                       />
                     ) : (
-                      ((order as any).courier || "-")
+                      order.courier ?? "-"
                     )}
                   </td>
                   <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-sm text-foreground">
@@ -231,12 +256,14 @@ export default function ShippingPage() {
                       <input
                         type="text"
                         value={shippingForm.trackingNumber}
-                        onChange={e => setShippingForm({ ...shippingForm, trackingNumber: e.target.value })}
+                        onChange={(e) =>
+                          setShippingForm({ ...shippingForm, trackingNumber: e.target.value })
+                        }
                         className="w-full px-2 py-1 bg-background text-foreground border border-border rounded text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                         placeholder="Tracking number"
                       />
                     ) : (
-                      ((order as any).trackingNumber || "-")
+                      order.trackingNumber ?? "-"
                     )}
                   </td>
                   <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-sm font-medium">
@@ -258,7 +285,7 @@ export default function ShippingPage() {
                       </div>
                     ) : (
                       <>
-                        {order.status === "shipped" && !(order as any).courier && (
+                        {order.status === "shipped" && !order.courier && (
                           <button
                             onClick={() => handleEditShipping(order.id)}
                             className="text-primary hover:opacity-90"
@@ -266,8 +293,10 @@ export default function ShippingPage() {
                             Add Shipping Info
                           </button>
                         )}
-                        {order.status === "completed" && (order as any).courier && (
-                          <span className="text-emerald-600 dark:text-emerald-400">✓ Shipped</span>
+                        {order.status === "completed" && order.courier && (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            ✓ Shipped
+                          </span>
                         )}
                       </>
                     )}
@@ -280,16 +309,25 @@ export default function ShippingPage() {
 
         {/* Mobile Card View */}
         <div className="lg:hidden space-y-3 p-4">
-          {filteredOrders.map(order => (
-            <div key={order.id} className="bg-card rounded-xl p-3 sm:p-4 border border-border flex flex-col space-y-3">
+          {filteredOrders.map((order) => (
+            <div
+              key={order.id}
+              className="bg-card rounded-xl p-3 sm:p-4 border border-border flex flex-col space-y-3"
+            >
               <div className="flex justify-between items-start gap-3">
                 <div className="min-w-0 flex-1">
                   <span className="font-medium text-sm sm:text-base text-foreground block truncate">
                     #{order.id}
                   </span>
-                  <span className="text-xs text-muted-foreground block">{order.customerEmail}</span>
+                  <span className="text-xs text-muted-foreground block">
+                    {order.customerEmail}
+                  </span>
                 </div>
-                <span className={`px-2 py-1 text-xs font-semibold rounded-full whitespace-nowrap ${getStatusBadge(order.status)} flex-shrink-0`}>
+                <span
+                  className={`px-2 py-1 text-xs font-semibold rounded-full whitespace-nowrap ${getStatusBadge(
+                    order.status
+                  )} flex-shrink-0`}
+                >
                   {order.status.toUpperCase()}
                 </span>
               </div>
@@ -297,11 +335,15 @@ export default function ShippingPage() {
               <div className="grid grid-cols-2 gap-3 text-xs sm:text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Customer:</span>
-                  <span className="font-medium truncate text-foreground">{order.customerName}</span>
+                  <span className="font-medium truncate text-foreground">
+                    {order.customerName}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Date:</span>
-                  <span className="font-medium text-foreground">{formatDate(order.date)}</span>
+                  <span className="font-medium text-foreground">
+                    {formatDate(order.date)}
+                  </span>
                 </div>
 
                 <div className="flex justify-between col-span-2">
@@ -311,12 +353,14 @@ export default function ShippingPage() {
                       <input
                         type="text"
                         value={shippingForm.courier}
-                        onChange={e => setShippingForm({ ...shippingForm, courier: e.target.value })}
+                        onChange={(e) =>
+                          setShippingForm({ ...shippingForm, courier: e.target.value })
+                        }
                         className="w-full px-2 py-1 bg-background text-foreground border border-border rounded text-xs focus:outline-none focus:ring-2 focus:ring-primary"
                         placeholder="Courier name"
                       />
                     ) : (
-                      ((order as any).courier || "-")
+                      order.courier ?? "-"
                     )}
                   </span>
                 </div>
@@ -328,12 +372,17 @@ export default function ShippingPage() {
                       <input
                         type="text"
                         value={shippingForm.trackingNumber}
-                        onChange={e => setShippingForm({ ...shippingForm, trackingNumber: e.target.value })}
+                        onChange={(e) =>
+                          setShippingForm({
+                            ...shippingForm,
+                            trackingNumber: e.target.value,
+                          })
+                        }
                         className="w-full px-2 py-1 bg-background text-foreground border border-border rounded text-xs focus:outline-none focus:ring-2 focus:ring-primary"
                         placeholder="Tracking number"
                       />
                     ) : (
-                      ((order as any).trackingNumber || "-")
+                      order.trackingNumber ?? "-"
                     )}
                   </span>
                 </div>
@@ -358,7 +407,7 @@ export default function ShippingPage() {
                   </>
                 ) : (
                   <>
-                    {order.status === "shipped" && !(order as any).courier && (
+                    {order.status === "shipped" && !order.courier && (
                       <button
                         onClick={() => handleEditShipping(order.id)}
                         className="px-3 py-1 bg-primary text-primary-foreground text-xs rounded hover:opacity-90"
@@ -366,8 +415,10 @@ export default function ShippingPage() {
                         Add Shipping Info
                       </button>
                     )}
-                    {order.status === "completed" && (order as any).courier && (
-                      <span className="text-emerald-600 dark:text-emerald-400 text-sm">✓ Shipped</span>
+                    {order.status === "completed" && order.courier && (
+                      <span className="text-emerald-600 dark:text-emerald-400 text-sm">
+                        ✓ Shipped
+                      </span>
                     )}
                   </>
                 )}
@@ -380,7 +431,9 @@ export default function ShippingPage() {
       {filteredOrders.length === 0 && (
         <div className="text-center py-8 sm:py-12">
           <div className="text-muted-foreground text-4xl sm:text-6xl mb-4">📦</div>
-          <h3 className="text-base sm:text-lg font-medium text-foreground mb-2">No orders found</h3>
+          <h3 className="text-base sm:text-lg font-medium text-foreground mb-2">
+            No orders found
+          </h3>
           <p className="text-sm sm:text-base text-muted-foreground">
             {statusFilter !== "all"
               ? `No orders with status "${statusFilter}"`

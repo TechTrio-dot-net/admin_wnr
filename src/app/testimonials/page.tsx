@@ -2,9 +2,12 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Image from "next/image";
 import { toast } from "sonner";
 
 type Status = "Approved" | "Pending";
+type RatingValue = 1 | 2 | 3 | 4 | 5;
+type RowAction = "" | "edit" | "approve" | "feature" | "homepage" | "delete";
 
 interface Testimonial {
   id: string;
@@ -60,7 +63,7 @@ export default function TestimonialsPage() {
 
   // ------- Filters -------
   const [q, setQ] = useState("");
-  const [ratingFilter, setRatingFilter] = useState<"all" | 1 | 2 | 3 | 4 | 5>("all");
+  const [ratingFilter, setRatingFilter] = useState<"all" | RatingValue>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | Status>("all");
   const [productFilter, setProductFilter] = useState<string>("all");
 
@@ -257,7 +260,7 @@ export default function TestimonialsPage() {
     });
   };
 
-  const handleRowAction = (val: string, t: Testimonial) => {
+  const handleRowAction = (val: RowAction, t: Testimonial) => {
     switch (val) {
       case "edit":
         return openEdit(t);
@@ -325,11 +328,15 @@ export default function TestimonialsPage() {
           />
           <select
             value={ratingFilter}
-            onChange={(e) =>
-              setRatingFilter(
-                e.target.value === "all" ? "all" : (Number(e.target.value) as any)
-              )
-            }
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "all") return setRatingFilter("all");
+              const n = Number(v);
+              const allowed = [1, 2, 3, 4, 5] as const;
+              if (allowed.includes(n as RatingValue)) {
+                setRatingFilter(n as RatingValue);
+              }
+            }}
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All ratings</option>
@@ -341,7 +348,9 @@ export default function TestimonialsPage() {
           </select>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
+            onChange={(e) =>
+              setStatusFilter(e.target.value === "all" ? "all" : (e.target.value as Status))
+            }
             className="px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="all">All status</option>
@@ -395,10 +404,13 @@ export default function TestimonialsPage() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       {t.imageUrl ? (
-                        <img
+                        <Image
                           src={t.imageUrl}
                           alt={t.name}
+                          width={40}
+                          height={40}
                           className="h-10 w-10 rounded-md object-cover border border-border"
+                          unoptimized
                         />
                       ) : (
                         <div className="h-10 w-10 rounded-md bg-muted flex items-center justify-center text-xs text-muted-foreground">
@@ -443,7 +455,7 @@ export default function TestimonialsPage() {
                       aria-label="Row actions"
                       value=""
                       onChange={(e) => {
-                        const val = e.target.value;
+                        const val = e.target.value as RowAction;
                         e.currentTarget.blur();
                         handleRowAction(val, t);
                       }}
@@ -485,10 +497,13 @@ export default function TestimonialsPage() {
           <div key={t.id} className="bg-card border border-border rounded-xl p-4">
             <div className="flex gap-3 items-start">
               {t.imageUrl ? (
-                <img
+                <Image
                   src={t.imageUrl}
                   alt={t.name}
+                  width={48}
+                  height={48}
                   className="h-12 w-12 rounded-md object-cover border border-border"
+                  unoptimized
                 />
               ) : (
                 <div className="h-12 w-12 rounded-md bg-muted flex items-center justify-center text-xs text-muted-foreground">
@@ -531,7 +546,7 @@ export default function TestimonialsPage() {
                     aria-label="Row actions"
                     value=""
                     onChange={(e) => {
-                      const val = e.target.value;
+                      const val = e.target.value as RowAction;
                       e.currentTarget.blur();
                       handleRowAction(val, t);
                     }}
@@ -707,10 +722,13 @@ export default function TestimonialsPage() {
                 />
                 {form.imageUrl ? (
                   <div className="mt-3">
-                    <img
+                    <Image
                       src={form.imageUrl}
                       alt="Preview"
+                      width={112}
+                      height={112}
                       className="h-28 w-28 rounded-md object-cover border border-border"
+                      unoptimized
                       onError={(e) => {
                         (e.target as HTMLImageElement).style.display = "none";
                         toast.error("Image failed to load.");
@@ -775,7 +793,3 @@ export default function TestimonialsPage() {
     </div>
   );
 }
-
-
-
-

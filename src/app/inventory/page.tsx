@@ -1,7 +1,7 @@
-// app/admin/inventory/page.tsx (or wherever your InventoryPage lives)
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import Image from "next/image";
 import { toast } from "sonner";
 
 type InventoryItem = {
@@ -93,7 +93,7 @@ export default function InventoryPage() {
     return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20";
   };
 
-  // add item
+  // add item (no toast.promise -> we need the created object)
   const onAdd = async () => {
     if (!newItem.name.trim()) return toast.warning("Name is required.");
     if (!newItem.category.trim()) return toast.warning("Category is required.");
@@ -102,16 +102,14 @@ export default function InventoryPage() {
     if (newItem.minStockLevel < 0) return toast.warning("Min stock cannot be negative.");
 
     try {
-      const created = await toast.promise(addInventoryItemMock(newItem), {
-        loading: "Adding item...",
-        success: "Item added.",
-        error: "Failed to add item.",
-      });
+      const created = await addInventoryItemMock(newItem);
       setInventory((prev) => [created, ...prev]);
+      toast.success("Item added.");
       setIsAddOpen(false);
       setNewItem({ name: "", category: "", stock: 0, price: 0, minStockLevel: 0, image: "" });
     } catch (e) {
       console.error(e);
+      toast.error("Failed to add item.");
     }
   };
 
@@ -122,7 +120,7 @@ export default function InventoryPage() {
     setIsEditOpen(true);
   };
 
-  // save edit
+  // save edit (no toast.promise -> just await, then toast)
   const onSaveEdit = async () => {
     if (!editItem || !editing) return;
     if (!editItem.name.trim()) return toast.warning("Name is required.");
@@ -131,19 +129,15 @@ export default function InventoryPage() {
       return toast.warning("Values cannot be negative.");
 
     try {
-      await toast.promise(updateInventoryItemMock(editing.id, editItem), {
-        loading: "Saving changes...",
-        success: "Item updated.",
-        error: "Failed to update item.",
-      });
-      setInventory((prev) =>
-        prev.map((p) => (p.id === editing.id ? { ...p, ...editItem } : p))
-      );
+      await updateInventoryItemMock(editing.id, editItem);
+      setInventory((prev) => prev.map((p) => (p.id === editing.id ? { ...p, ...editItem } : p)));
+      toast.success("Item updated.");
       setIsEditOpen(false);
       setEditing(null);
       setEditItem(null);
     } catch (e) {
       console.error(e);
+      toast.error("Failed to update item.");
     }
   };
 
@@ -288,10 +282,13 @@ export default function InventoryPage() {
                     <td className="px-3 lg:px-6 py-4">
                       <div className="flex items-center gap-3">
                         {it.image ? (
-                          <img
+                          <Image
                             src={it.image}
                             alt={it.name}
+                            width={40}
+                            height={40}
                             className="h-8 w-8 lg:h-10 lg:w-10 rounded-full object-cover"
+                            unoptimized
                           />
                         ) : (
                           <div className="h-8 w-8 lg:h-10 lg:w-10 rounded-full bg-muted" />
@@ -304,7 +301,9 @@ export default function InventoryPage() {
                     </td>
                     <td className="px-3 lg:px-6 py-4 text-sm text-foreground">{it.stock}</td>
                     <td className="px-3 lg:px-6 py-4 text-sm text-foreground">{it.minStockLevel}</td>
-                    <td className="px-3 lg:px-6 py-4 text-sm text-foreground">₹{it.price.toLocaleString()}</td>
+                    <td className="px-3 lg:px-6 py-4 text-sm text-foreground">
+                      ₹{it.price.toLocaleString()}
+                    </td>
                     <td className="px-3 lg:px-6 py-4">
                       <div className="flex gap-2">
                         <button
@@ -315,8 +314,14 @@ export default function InventoryPage() {
                         </button>
                       </div>
                       <div className="mt-2">
-                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${badge}`}>
-                          {it.stock === 0 ? "Out of Stock" : it.stock <= it.minStockLevel ? "Low Stock" : "In Stock"}
+                        <span
+                          className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${badge}`}
+                        >
+                          {it.stock === 0
+                            ? "Out of Stock"
+                            : it.stock <= it.minStockLevel
+                            ? "Low Stock"
+                            : "In Stock"}
                         </span>
                       </div>
                     </td>
@@ -380,7 +385,9 @@ export default function InventoryPage() {
                     min={0}
                     className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:ring-2 focus:ring-primary outline-none"
                     value={newItem.minStockLevel}
-                    onChange={(e) => setNewItem({ ...newItem, minStockLevel: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setNewItem({ ...newItem, minStockLevel: Number(e.target.value) })
+                    }
                   />
                 </Field>
                 <Field label="Image (optional)">
@@ -453,7 +460,9 @@ export default function InventoryPage() {
                     min={0}
                     className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:ring-2 focus:ring-primary outline-none"
                     value={editItem.minStockLevel}
-                    onChange={(e) => setEditItem({ ...editItem, minStockLevel: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setEditItem({ ...editItem, minStockLevel: Number(e.target.value) })
+                    }
                   />
                 </Field>
                 <Field label="Image (optional)">
@@ -557,15 +566,14 @@ async function simulateDelay(ms = 250) {
 }
 
 function uid() {
-  try {
-    // @ts-ignore
-    if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
-  } catch {}
+  // Prefer crypto.randomUUID when available
+  const g = globalThis as unknown as { crypto?: { randomUUID?: () => string } };
+  const rand = g?.crypto?.randomUUID?.();
+  if (rand) return rand;
   return String(Date.now()) + Math.random().toString(16).slice(2);
 }
 
 const SEED: InventoryItem[] = [
-  // duplicates on purpose (same name different ids)
   {
     id: uid(),
     name: "Organic Almond Butter",
@@ -577,9 +585,9 @@ const SEED: InventoryItem[] = [
   },
   {
     id: uid(),
-    name: "Organic Almond Butter", // duplicate name
+    name: "Organic Almond Butter",
     category: "Grocery",
-    stock: 0, // out of stock
+    stock: 0,
     minStockLevel: 6,
     price: 435,
     image: "",
@@ -588,7 +596,7 @@ const SEED: InventoryItem[] = [
     id: uid(),
     name: "Cold Pressed Coconut Oil",
     category: "Grocery",
-    stock: 4, // low
+    stock: 4,
     minStockLevel: 5,
     price: 299,
     image: "",
@@ -606,7 +614,7 @@ const SEED: InventoryItem[] = [
     id: uid(),
     name: "Granola Clusters",
     category: "Snacks",
-    stock: 1, // low
+    stock: 1,
     minStockLevel: 3,
     price: 159,
     image: "",
@@ -624,7 +632,7 @@ const SEED: InventoryItem[] = [
     id: uid(),
     name: "Reusable Glass Bottle",
     category: "Accessories",
-    stock: 0, // out
+    stock: 0,
     minStockLevel: 2,
     price: 249,
     image: "",

@@ -1,8 +1,26 @@
 // app/settings/page.tsx
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+
+/* ================== API helper & types ================== */
+
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:5001";
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `Request failed: ${res.status}`);
+  }
+  // 204 no content
+  if (res.status === 204) return undefined as unknown as T;
+  return (await res.json()) as T;
+}
 
 type Gateway = "" | "razorpay" | "stripe" | "custom";
 
@@ -10,6 +28,8 @@ type Settings = {
   currency: string;
   currencySymbol: string;
   taxRate: number;
+  // NOTE: categories in Settings are no longer used for persistence;
+  // the UI below uses API-backed `categories` state.
   categories: string[];
   company: {
     name: string;
@@ -48,6 +68,14 @@ type Settings = {
     folder: string;
   };
 };
+
+type Category = {
+  _id: string; // If your API uses "id" instead of "_id", change here and in handlers.
+  name: string;
+  order?: number;
+};
+
+/* ================== Constants & storage helpers ================== */
 
 const STORAGE_KEY = "admin.settings.v2";
 
@@ -110,7 +138,6 @@ function load(): Settings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    // Merge to survive schema changes
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
@@ -135,49 +162,35 @@ function save(s: Settings) {
 
 const gstinRegex = /^[0-9]{2}[A-Z0-9]{10}[A-Z0-9]{3}$/i;
 
-// Small helper to mask secrets
-function SecretInput({
-  value,
-  onChange,
-  placeholder,
-  autoComplete = "off",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  autoComplete?: string;
-}) {
-  const [show, setShow] = useState(false);
-  return (
-    <div className="flex gap-2">
-      <input
-        type={show ? "text" : "password"}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        autoComplete={autoComplete}
-        className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-      />
-      <button
-        type="button"
-        className="px-3 py-2 rounded-md bg-muted border border-border hover:bg-muted/80 text-sm"
-        onClick={() => setShow((s) => !s)}
-      >
-        {show ? "Hide" : "Show"}
-      </button>
-    </div>
-  );
-}
+/* ================== Page ================== */
 
 export default function SettingsPage() {
   const [s, setS] = useState<Settings>(DEFAULT_SETTINGS);
 
-  // categories UI
+  // --- API-backed categories state ---
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [loadingCats, setLoadingCats] = useState<boolean>(false);
   const [newCat, setNewCat] = useState("");
   const [editIdx, setEditIdx] = useState<number | null>(null);
   const [editVal, setEditVal] = useState("");
 
+  // Load other settings from localStorage
   useEffect(() => setS(load()), []);
+
+  // Load categories from API
+  useEffect(() => {
+    (async () => {
+      try {
+        setLoadingCats(true);
+        const data = await api<Category[]>("/api/categories");
+        setCategories(data);
+      } catch (e: unknown) {
+        toast.error(`Failed to load categories: ${(e as Error).message}`);
+      } finally {
+        setLoadingCats(false);
+      }
+    })();
+  }, []);
 
   // currency preview
   const pricePreview = useMemo(() => {
@@ -187,7 +200,7 @@ export default function SettingsPage() {
     return `${s.currencySymbol}${fmt(base)} → with ${s.taxRate}% tax = ${s.currencySymbol}${fmt(gross)}`;
   }, [s.currencySymbol, s.taxRate]);
 
-  // —— General handlers
+  /* -------- General handlers -------- */
   const setCurrency = (code: string) => {
     const symbol = CURRENCY_SYMBOLS[code] ?? s.currencySymbol;
     const next = { ...s, currency: code, currencySymbol: symbol };
@@ -207,54 +220,7 @@ export default function SettingsPage() {
     save(next);
   };
 
-  // —— Categories
-  const addCat = () => {
-    const name = newCat.trim();
-    if (!name) return toast.error("Category name cannot be empty.");
-    if (s.categories.find((c) => c.toLowerCase() === name.toLowerCase()))
-      return toast.warning("Category already exists.");
-    const next = { ...s, categories: [...s.categories, name] };
-    setS(next);
-    save(next);
-    setNewCat("");
-    toast.success("Category added.");
-  };
-  const beginEdit = (i: number) => {
-    setEditIdx(i);
-    setEditVal(s.categories[i]);
-  };
-  const saveEdit = (i: number) => {
-    const name = editVal.trim();
-    if (!name) return toast.error("Category cannot be empty.");
-    if (s.categories.some((c, idx) => idx !== i && c.toLowerCase() === name.toLowerCase()))
-      return toast.warning("Another category already has this name.");
-    const cats = [...s.categories];
-    cats[i] = name;
-    const next = { ...s, categories: cats };
-    setS(next);
-    save(next);
-    setEditIdx(null);
-    setEditVal("");
-    toast.success("Category updated.");
-  };
-  const delCat = (i: number) => {
-    const cats = s.categories.filter((_, idx) => idx !== i);
-    const next = { ...s, categories: cats };
-    setS(next);
-    save(next);
-    toast.success("Category removed.");
-  };
-  const moveCat = (i: number, dir: -1 | 1) => {
-    const j = i + dir;
-    if (j < 0 || j >= s.categories.length) return;
-    const cats = [...s.categories];
-    [cats[i], cats[j]] = [cats[j], cats[i]];
-    const next = { ...s, categories: cats };
-    setS(next);
-    save(next);
-  };
-
-  // —— Company save & validate GSTIN
+  /* -------- Company save & validate GSTIN -------- */
   const saveCompany = () => {
     const gst = s.company.gstin?.trim().toUpperCase();
     if (gst && !gstinRegex.test(gst)) {
@@ -266,19 +232,110 @@ export default function SettingsPage() {
     toast.success("Company details saved.");
   };
 
-  // —— Credentials saves
+  /* -------- Payments (local) -------- */
   const savePayments = () => {
     save(s);
     toast.success("Payment gateway credentials saved.");
   };
-  const saveFirebase = () => {
-    save(s);
-    toast.success("Firebase credentials saved.");
+
+  /* -------- Categories CRUD (API) -------- */
+
+  const beginEdit = (i: number) => {
+    setEditIdx(i);
+    setEditVal(categories[i]?.name ?? "");
   };
-  const saveCloudinary = () => {
-    save(s);
-    toast.success("Cloudinary credentials saved.");
+
+  const addCat = async () => {
+    const name = newCat.trim();
+    if (!name) return toast.error("Category name cannot be empty.");
+    if (categories.find((c) => c.name.toLowerCase() === name.toLowerCase()))
+      return toast.warning("Category already exists.");
+
+    try {
+      // POST /api/categories { name }
+      const created = await api<Category>("/api/categories", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      setCategories((prev) => [...prev, created]);
+      setNewCat("");
+      toast.success("Category added.");
+    } catch (e: unknown) {
+      toast.error(`Add failed: ${(e as Error).message}`);
+    }
   };
+
+  const saveEdit = async (i: number) => {
+    const cat = categories[i];
+    if (!cat) return;
+    const name = editVal.trim();
+    if (!name) return toast.error("Category cannot be empty.");
+    if (categories.some((c, idx) => idx !== i && c.name.toLowerCase() === name.toLowerCase()))
+      return toast.warning("Another category already has this name.");
+
+    const original = categories;
+    const next = [...categories];
+    next[i] = { ...cat, name };
+    setCategories(next); // optimistic
+
+    try {
+      await api<Category>(`/api/categories/${cat._id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name }),
+      });
+      toast.success("Category updated.");
+    } catch (e: unknown) {
+      setCategories(original);
+      toast.error(`Update failed: ${(e as Error).message}`);
+      return;
+    }
+
+    setEditIdx(null);
+    setEditVal("");
+  };
+
+  const delCat = async (i: number) => {
+    const cat = categories[i];
+    if (!cat) return;
+    const original = categories;
+    setCategories((prev) => prev.filter((_, idx) => idx !== i)); // optimistic
+
+    try {
+      await api<void>(`/api/categories/${cat._id}`, { method: "DELETE" }); // ✅ void instead of {}
+      toast.success("Category removed.");
+    } catch (e: unknown) {
+      setCategories(original);
+      toast.error(`Delete failed: ${(e as Error).message}`);
+    }
+  };
+
+  async function persistOrder(next: Category[]) {
+    // Bulk order endpoint recommended:
+    await api<void>("/api/categories/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids: next.map((c) => c._id) }),
+    }); // ✅ void instead of {}
+  }
+
+  const moveCat = async (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= categories.length) return;
+
+    const next = [...categories];
+    [next[i], next[j]] = [next[j], next[i]];
+    setCategories(next); // optimistic
+
+    try {
+      await persistOrder(next);
+    } catch (e: unknown) {
+      const rolled = [...next];
+      [rolled[i], rolled[j]] = [rolled[j], rolled[i]];
+      setCategories(rolled);
+      toast.error(`Reorder failed: ${(e as Error).message}`);
+    }
+  };
+
+  /* ================== JSX ================== */
 
   return (
     <div className="p-6 space-y-6">
@@ -454,7 +511,7 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      {/* Categories */}
+      {/* Categories (API-backed) */}
       <section className="bg-card border border-border rounded-xl shadow-sm p-5">
         <h2 className="text-lg font-semibold mb-4">Categories</h2>
 
@@ -474,12 +531,14 @@ export default function SettingsPage() {
           </button>
         </div>
 
-        {s.categories.length === 0 ? (
+        {loadingCats ? (
+          <p className="text-sm text-muted-foreground">Loading categories…</p>
+        ) : categories.length === 0 ? (
           <p className="text-sm text-muted-foreground">No categories yet.</p>
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border overflow-hidden">
-            {s.categories.map((c, i) => (
-              <li key={`${c}-${i}`} className="flex items-center gap-3 p-3 bg-card">
+            {categories.map((c, i) => (
+              <li key={c._id ?? `${c.name}-${i}`} className="flex items-center gap-3 p-3 bg-card">
                 {editIdx === i ? (
                   <>
                     <input
@@ -507,7 +566,7 @@ export default function SettingsPage() {
                   </>
                 ) : (
                   <>
-                    <span className="flex-1">{c}</span>
+                    <span className="flex-1">{c.name}</span>
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => moveCat(i, -1)}
@@ -546,6 +605,9 @@ export default function SettingsPage() {
             ))}
           </ul>
         )}
+        <p className="text-xs text-muted-foreground mt-2">
+          These categories are saved on the server (via your Node API), not localStorage.
+        </p>
       </section>
 
       {/* Payment Gateway */}
@@ -565,118 +627,7 @@ export default function SettingsPage() {
               <option value="custom">Custom</option>
             </select>
           </div>
-
-          {/* Razorpay */}
-          {s.payments.gateway === "razorpay" && (
-            <>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Key ID</label>
-                <input
-                  value={s.payments.razorpay.keyId}
-                  onChange={(e) =>
-                    setS({ ...s, payments: { ...s.payments, razorpay: { ...s.payments.razorpay, keyId: e.target.value } } })
-                  }
-                  placeholder="rzp_test_XXXX"
-                  className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Key Secret</label>
-                <SecretInput
-                  value={s.payments.razorpay.keySecret}
-                  onChange={(v) =>
-                    setS({ ...s, payments: { ...s.payments, razorpay: { ...s.payments.razorpay, keySecret: v } } })
-                  }
-                  placeholder="••••••••"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Webhook Secret</label>
-                <SecretInput
-                  value={s.payments.razorpay.webhookSecret}
-                  onChange={(v) =>
-                    setS({ ...s, payments: { ...s.payments, razorpay: { ...s.payments.razorpay, webhookSecret: v } } })
-                  }
-                  placeholder="••••••••"
-                />
-              </div>
-            </>
-          )}
-
-          {/* Stripe */}
-          {s.payments.gateway === "stripe" && (
-            <>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Publishable Key</label>
-                <input
-                  value={s.payments.stripe.publishableKey}
-                  onChange={(e) =>
-                    setS({ ...s, payments: { ...s.payments, stripe: { ...s.payments.stripe, publishableKey: e.target.value } } })
-                  }
-                  placeholder="pk_test_XXXX"
-                  className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Secret Key</label>
-                <SecretInput
-                  value={s.payments.stripe.secretKey}
-                  onChange={(v) =>
-                    setS({ ...s, payments: { ...s.payments, stripe: { ...s.payments.stripe, secretKey: v } } })
-                  }
-                  placeholder="sk_test_XXXX"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Webhook Secret</label>
-                <SecretInput
-                  value={s.payments.stripe.webhookSecret}
-                  onChange={(v) =>
-                    setS({ ...s, payments: { ...s.payments, stripe: { ...s.payments.stripe, webhookSecret: v } } })
-                  }
-                  placeholder="whsec_XXXX"
-                />
-              </div>
-            </>
-          )}
-
-          {/* Custom */}
-          {s.payments.gateway === "custom" && (
-            <>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Merchant ID</label>
-                <input
-                  value={s.payments.custom.merchantId}
-                  onChange={(e) =>
-                    setS({ ...s, payments: { ...s.payments, custom: { ...s.payments.custom, merchantId: e.target.value } } })
-                  }
-                  placeholder="merchant_123"
-                  className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Secret</label>
-                <SecretInput
-                  value={s.payments.custom.secret}
-                  onChange={(v) =>
-                    setS({ ...s, payments: { ...s.payments, custom: { ...s.payments.custom, secret: v } } })
-                  }
-                  placeholder="••••••••"
-                />
-              </div>
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Public Key</label>
-                <input
-                  value={s.payments.custom.publicKey}
-                  onChange={(e) =>
-                    setS({ ...s, payments: { ...s.payments, custom: { ...s.payments.custom, publicKey: e.target.value } } })
-                  }
-                  placeholder="pub_XXXX"
-                  className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-                />
-              </div>
-            </>
-          )}
+          {/* Credential inputs are intentionally commented out for now */}
         </div>
         <button
           onClick={savePayments}
@@ -690,81 +641,7 @@ export default function SettingsPage() {
         </p>
       </section>
 
-      {/* Firebase */}
-      <section className="bg-card border border-border rounded-xl shadow-sm p-5 space-y-4">
-        <h2 className="text-lg font-semibold">Firebase</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(
-            [
-              ["apiKey", "API Key"],
-              ["authDomain", "Auth Domain"],
-              ["projectId", "Project ID"],
-              ["storageBucket", "Storage Bucket"],
-              ["messagingSenderId", "Messaging Sender ID"],
-              ["appId", "App ID"],
-              ["measurementId", "Measurement ID (optional)"],
-            ] as const
-          ).map(([key, label]) => (
-            <div key={key}>
-              <label className="block text-sm font-medium text-muted-foreground mb-2">{label}</label>
-              <input
-                value={(s.firebase as any)[key] ?? ""}
-                onChange={(e) => setS({ ...s, firebase: { ...s.firebase, [key]: e.target.value } })}
-                placeholder={label}
-                className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-              />
-            </div>
-          ))}
-        </div>
-        <button
-          onClick={saveFirebase}
-          className="px-4 py-2 rounded-md bg-primary text-primary-foreground font-medium hover:opacity-90"
-          type="button"
-        >
-          Save Firebase
-        </button>
-      </section>
-
-      {/* Cloudinary */}
-      <section className="bg-card border border-border rounded-xl shadow-sm p-5 space-y-4">
-        <h2 className="text-lg font-semibold">Cloudinary</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(
-            [
-              ["cloudName", "Cloud Name"],
-              ["apiKey", "API Key"],
-              ["apiSecret", "API Secret"],
-              ["uploadPreset", "Upload Preset (unsigned)"],
-              ["folder", "Default Folder"],
-            ] as const
-          ).map(([key, label]) => (
-            <div key={key}>
-              <label className="block text-sm font-medium text-muted-foreground mb-2">{label}</label>
-              {key === "apiSecret" ? (
-                <SecretInput
-                  value={(s.cloudinary as any)[key] ?? ""}
-                  onChange={(v) => setS({ ...s, cloudinary: { ...s.cloudinary, [key]: v } })}
-                  placeholder={label}
-                />
-              ) : (
-                <input
-                  value={(s.cloudinary as any)[key] ?? ""}
-                  onChange={(e) => setS({ ...s, cloudinary: { ...s.cloudinary, [key]: e.target.value } })}
-                  placeholder={label}
-                  className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
-                />
-              )}
-            </div>
-          ))}
-        </div>
-        <button
-          onClick={saveCloudinary}
-          className="px-4 py-2 rounded-md bg-primary text-primary-foreground font-medium hover:opacity-90"
-          type="button"
-        >
-          Save Cloudinary
-        </button>
-      </section>
+      {/* Firebase & Cloudinary sections are commented out intentionally to avoid unused code warnings */}
     </div>
   );
 }

@@ -8,7 +8,6 @@ import { fetchOrders } from "@/lib/api";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
-
 interface Order {
   id: string;
   customerName: string;
@@ -36,11 +35,15 @@ interface ShippingAddress {
   country: string;
 }
 
+/** Type-safe access for jspdf-autotable's augmentation */
+type JsPDFInstance = InstanceType<typeof jsPDF>;
+type JsPDFWithAutoTable = JsPDFInstance & { lastAutoTable?: { finalY: number } };
+
 export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | Order["status"]>("all");
 
   // modal state
   const [open, setOpen] = useState(false);
@@ -107,64 +110,73 @@ export default function OrdersPage() {
     setOpen(true);
   };
 
-  // Build a printable receipt without extra deps (user can "Save as PDF")
-const downloadReceiptPDF = (order: Order) => {
-  try {
-    const doc = new jsPDF(); // A4 portrait
-    const padL = 14;
-    let y = 16;
+  // Build a printable receipt PDF
+  const downloadReceiptPDF = (order: Order) => {
+    try {
+      const doc = new jsPDF(); // A4 portrait
+      const padL = 14;
+      let y = 16;
 
-    doc.setFontSize(16);
-    doc.text(`Receipt #${order.id}`, padL, y);
-    y += 8;
+      doc.setFontSize(16);
+      doc.text(`Receipt #${order.id}`, padL, y);
+      y += 8;
 
-    const dateStr = new Date(order.date).toLocaleString("en-IN", {
-      day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-    });
-    doc.setFontSize(11);
-    doc.text(`Date: ${dateStr}`, padL, y); y += 6;
-    doc.text(`Customer: ${order.customerName}`, padL, y); y += 6;
-    doc.text(`Email: ${order.customerEmail}`, padL, y); y += 6;
-    doc.text(`Payment: ${order.paymentMethod}`, padL, y); y += 10;
+      const dateStr = new Date(order.date).toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      doc.setFontSize(11);
+      doc.text(`Date: ${dateStr}`, padL, y);
+      y += 6;
+      doc.text(`Customer: ${order.customerName}`, padL, y);
+      y += 6;
+      doc.text(`Email: ${order.customerEmail}`, padL, y);
+      y += 6;
+      doc.text(`Payment: ${order.paymentMethod}`, padL, y);
+      y += 10;
 
-    autoTable(doc, {
-      startY: y,
-      head: [["Product", "Qty", "Price", "Subtotal"]],
-      body: order.items.map((it) => [
-        it.productName,
-        String(it.quantity),
-        `₹${it.price.toLocaleString()}`,
-        `₹${(it.price * it.quantity).toLocaleString()}`
-      ]),
-      styles: { fontSize: 10 },
-      headStyles: { fillColor: [179, 71, 37] }, // optional brand color
-      theme: "striped",
-      margin: { left: padL, right: 14 }
-    });
+      autoTable(doc, {
+        startY: y,
+        head: [["Product", "Qty", "Price", "Subtotal"]],
+        body: order.items.map((it) => [
+          it.productName,
+          String(it.quantity),
+          `₹${it.price.toLocaleString()}`,
+          `₹${(it.price * it.quantity).toLocaleString()}`,
+        ]),
+        styles: { fontSize: 10 },
+        headStyles: { fillColor: [179, 71, 37] }, // optional brand color
+        theme: "striped",
+        margin: { left: padL, right: 14 },
+      });
 
-    const endY = (doc as any).lastAutoTable?.finalY ?? y + 6;
-    const subtotal = order.items.reduce((s, it) => s + it.price * it.quantity, 0);
+      const endY =
+        (doc as JsPDFWithAutoTable).lastAutoTable?.finalY !== undefined
+          ? (doc as JsPDFWithAutoTable).lastAutoTable!.finalY
+          : y + 6;
 
-    doc.setFontSize(12);
-    doc.text(`Items Subtotal: ₹${subtotal.toLocaleString()}`, padL, endY + 10);
-    doc.text(`Discounts: ₹0`, padL, endY + 16);
-    doc.text(`Taxes: ₹0`, padL, endY + 22);
-    doc.text(`Shipping: ₹0`, padL, endY + 28);
-    doc.setFont("arial", "bold");
-    doc.text(`Total Paid: ₹${order.totalAmount.toLocaleString()}`, padL, endY + 38);
+      const subtotal = order.items.reduce((s, it) => s + it.price * it.quantity, 0);
 
-    doc.save(`receipt-${order.id}.pdf`);
-    toast.success("Receipt downloaded.");
-  } catch (e) {
-    console.error(e);
-    toast.error("Failed to download receipt.");
-  }
-};
+      doc.setFontSize(12);
+      doc.text(`Items Subtotal: ₹${subtotal.toLocaleString()}`, padL, endY + 10);
+      doc.text(`Discounts: ₹0`, padL, endY + 16);
+      doc.text(`Taxes: ₹0`, padL, endY + 22);
+      doc.text(`Shipping: ₹0`, padL, endY + 28);
+      doc.setFont("arial", "bold");
+      doc.text(`Total Paid: ₹${order.totalAmount.toLocaleString()}`, padL, endY + 38);
 
+      doc.save(`receipt-${order.id}.pdf`);
+      toast.success("Receipt downloaded.");
+    } catch (e) {
+      console.error(e);
+      toast.error("Failed to download receipt.");
+    }
+  };
 
-
-  const subtotalOf = (o: Order) =>
-    o.items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+  const subtotalOf = (o: Order) => o.items.reduce((sum, it) => sum + it.price * it.quantity, 0);
 
   if (loading) {
     return (
@@ -224,12 +236,10 @@ const downloadReceiptPDF = (order: Order) => {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-2">
-              Status
-            </label>
+            <label className="block text-sm font-medium text-muted-foreground mb-2">Status</label>
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => setStatusFilter(e.target.value as "all" | Order["status"])}
               className="w-full px-3 py-2 bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary"
             >
               <option value="all">All Status</option>
@@ -301,7 +311,11 @@ const downloadReceiptPDF = (order: Order) => {
                     {formatDate(order.date)}
                   </td>
                   <td className="px-3 sm:px-6 py-4 whitespace-nowrap">
-                    <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getStatusBadge(order.status)}`}>
+                    <span
+                      className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getStatusBadge(
+                        order.status
+                      )}`}
+                    >
                       {order.status.toUpperCase()}
                     </span>
                   </td>
@@ -347,7 +361,9 @@ const downloadReceiptPDF = (order: Order) => {
             <div className="grid grid-cols-2 gap-3 text-xs sm:text-sm">
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Amount:</span>
-                <span className="font-medium text-foreground">₹{order.totalAmount.toLocaleString()}</span>
+                <span className="font-medium text-foreground">
+                  ₹{order.totalAmount.toLocaleString()}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Date:</span>
@@ -371,8 +387,6 @@ const downloadReceiptPDF = (order: Order) => {
         )}
       </div>
 
-
-
       {/* Details Modal */}
       {open && selected && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3">
@@ -388,7 +402,11 @@ const downloadReceiptPDF = (order: Order) => {
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <span className={`inline-flex px-2.5 py-1 text-xs font-semibold rounded-full ${getStatusBadge(selected.status)}`}>
+                <span
+                  className={`inline-flex px-2.5 py-1 text-xs font-semibold rounded-full ${getStatusBadge(
+                    selected.status
+                  )}`}
+                >
                   {selected.status.toUpperCase()}
                 </span>
                 <button
@@ -512,124 +530,4 @@ const downloadReceiptPDF = (order: Order) => {
 function formatAddress(a: ShippingAddress) {
   const parts = [a.street, a.city, a.state, a.zipCode, a.country].filter(Boolean);
   return parts.join(", ");
-}
-
-function buildReceiptHTML(order: Order) {
-  const dateStr = new Date(order.date).toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  const rows = order.items
-    .map(
-      (it, i) => `
-      <tr>
-        <td style="padding:8px;border-bottom:1px solid #eee;">${i + 1}. ${it.productName}</td>
-        <td style="padding:8px;border-bottom:1px solid #eee;">${it.quantity}</td>
-        <td style="padding:8px;border-bottom:1px solid #eee;">₹${it.price.toLocaleString()}</td>
-        <td style="padding:8px;border-bottom:1px solid #eee;">₹${(it.price * it.quantity).toLocaleString()}</td>
-      </tr>`
-    )
-    .join("");
-
-  const subtotal = order.items.reduce((s, it) => s + it.price * it.quantity, 0);
-
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8"/>
-<title>Receipt #${order.id}</title>
-<style>
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, sans-serif; margin: 24px; color: #111; }
-  .header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
-  .brand { font-size: 18px; font-weight: 700; }
-  .muted { color:#555; }
-  .card { border:1px solid #e5e7eb; border-radius:12px; padding:16px; }
-  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
-  table { width:100%; border-collapse: collapse; font-size: 14px; }
-  @media print {
-    .noprint { display:none; }
-    body { margin: 0.5in; }
-  }
-</style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <div class="brand">Order Receipt</div>
-      <div class="muted">Order #${order.id}</div>
-      <div class="muted">Date: ${dateStr}</div>
-    </div>
-    <button class="noprint" onclick="window.print()" style="padding:8px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#111;color:#fff;cursor:pointer;">Print</button>
-  </div>
-
-  <div style="height:16px;"></div>
-
-  <div class="grid">
-    <div class="card">
-      <div style="font-weight:600;margin-bottom:8px;">Customer</div>
-      <div>${order.customerName}</div>
-      <div class="muted">${order.customerEmail}</div>
-      <div style="margin-top:8px;font-size:13px;" class="muted">Payment Method</div>
-      <div>${order.paymentMethod}</div>
-    </div>
-    <div class="card">
-      <div style="font-weight:600;margin-bottom:8px;">Shipping Address</div>
-      <div>${order.shippingAddress.street}</div>
-      <div>${order.shippingAddress.city}, ${order.shippingAddress.state} ${order.shippingAddress.zipCode}</div>
-      <div>${order.shippingAddress.country}</div>
-    </div>
-  </div>
-
-  <div style="height:16px;"></div>
-
-  <div class="card">
-    <div style="font-weight:600;margin-bottom:8px;">Items</div>
-    <table>
-      <thead>
-        <tr>
-          <th style="text-align:left;padding:8px;border-bottom:1px solid #eee;">Product</th>
-          <th style="text-align:left;padding:8px;border-bottom:1px solid #eee;">Qty</th>
-          <th style="text-align:left;padding:8px;border-bottom:1px solid #eee;">Price</th>
-          <th style="text-align:left;padding:8px;border-bottom:1px solid #eee;">Subtotal</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
-  </div>
-
-  <div style="height:16px;"></div>
-
-  <div class="card" style="max-width:420px;margin-left:auto;">
-    <div style="display:flex;justify-content:space-between;margin:6px 0;">
-      <span class="muted">Items Subtotal</span>
-      <span>₹${subtotal.toLocaleString()}</span>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin:6px 0;">
-      <span class="muted">Discounts</span>
-      <span>₹0</span>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin:6px 0;">
-      <span class="muted">Taxes</span>
-      <span>₹0</span>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin:6px 0;">
-      <span class="muted">Shipping</span>
-      <span>₹0</span>
-    </div>
-    <div style="height:1px;background:#e5e7eb;margin:8px 0;"></div>
-    <div style="display:flex;justify-content:space-between;margin:6px 0;font-weight:700;">
-      <span>Total Paid</span>
-      <span>₹${order.totalAmount.toLocaleString()}</span>
-    </div>
-  </div>
-
-  <div style="height:24px;"></div>
-  <div class="muted" style="font-size:12px;">This is a system-generated receipt for your records.</div>
-</body>
-</html>`;
 }

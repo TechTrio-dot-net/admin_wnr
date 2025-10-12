@@ -5,29 +5,42 @@ import { toast } from "sonner";
 
 type ReportType = "sales" | "orders" | "inventory";
 
+type SalesRow = { date: string; revenue: number; orders: number };
+type OrderRow = { id: string; customer: string; amount: number; status: "Completed" | "Processing" | "Pending" | "Cancelled" };
+type InventoryRow = { product: string; stock: number; lowStock: boolean };
+
+type ReportData = {
+  sales: SalesRow[];
+  orders: OrderRow[];
+  inventory: InventoryRow[];
+};
+
 export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState<ReportType>("sales");
   const [openExport, setOpenExport] = useState(false);
   const exportRef = useRef<HTMLDivElement | null>(null);
 
-  // Demo data (replace with API later)
-  const reportData = {
-    sales: [
-      { date: "2024-01-01", revenue: 1500, orders: 25 },
-      { date: "2024-01-02", revenue: 1800, orders: 28 },
-      { date: "2024-01-03", revenue: 2200, orders: 32 },
-    ],
-    orders: [
-      { id: "ORD001", customer: "John Doe", amount: 150, status: "Completed" },
-      { id: "ORD002", customer: "Jane Smith", amount: 200, status: "Processing" },
-      { id: "ORD003", customer: "Bob Wilson", amount: 75, status: "Completed" },
-    ],
-    inventory: [
-      { product: "Product A", stock: 45, lowStock: false },
-      { product: "Product B", stock: 12, lowStock: true },
-      { product: "Product C", stock: 8, lowStock: true },
-    ],
-  };
+  // Demo data (replace with API later) — memoize so reference is stable
+  const reportData = useMemo<ReportData>(
+    () => ({
+      sales: [
+        { date: "2024-01-01", revenue: 1500, orders: 25 },
+        { date: "2024-01-02", revenue: 1800, orders: 28 },
+        { date: "2024-01-03", revenue: 2200, orders: 32 },
+      ],
+      orders: [
+        { id: "ORD001", customer: "John Doe", amount: 150, status: "Completed" },
+        { id: "ORD002", customer: "Jane Smith", amount: 200, status: "Processing" },
+        { id: "ORD003", customer: "Bob Wilson", amount: 75, status: "Completed" },
+      ],
+      inventory: [
+        { product: "Product A", stock: 45, lowStock: false },
+        { product: "Product B", stock: 12, lowStock: true },
+        { product: "Product C", stock: 8, lowStock: true },
+      ],
+    }),
+    []
+  );
 
   // Close export dropdown on outside click / Escape
   useEffect(() => {
@@ -63,28 +76,15 @@ export default function ReportsPage() {
   const rows: (string | number)[][] = useMemo(() => {
     switch (activeTab) {
       case "sales":
-        return reportData.sales.map((r) => [
-          r.date,
-          formatCurrency(r.revenue),
-          r.orders,
-        ]);
+        return reportData.sales.map((r) => [r.date, formatCurrency(r.revenue), r.orders]);
       case "orders":
-        return reportData.orders.map((r) => [
-          r.id,
-          r.customer,
-          formatCurrency(r.amount),
-          r.status,
-        ]);
+        return reportData.orders.map((r) => [r.id, r.customer, formatCurrency(r.amount), r.status]);
       case "inventory":
-        return reportData.inventory.map((r) => [
-          r.product,
-          r.stock,
-          r.lowStock ? "Low Stock" : "In Stock",
-        ]);
+        return reportData.inventory.map((r) => [r.product, r.stock, r.lowStock ? "Low Stock" : "In Stock"]);
       default:
         return [];
     }
-  }, [activeTab]);
+  }, [activeTab, reportData]); // ✅ include reportData to satisfy exhaustive-deps
 
   function formatCurrency(n: number) {
     return `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
@@ -93,9 +93,9 @@ export default function ReportsPage() {
   function nowStamp() {
     const d = new Date();
     const pad = (x: number) => String(x).padStart(2, "0");
-    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
-      d.getHours()
-    )}${pad(d.getMinutes())}`;
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(
+      d.getMinutes()
+    )}`;
   }
 
   function downloadBlob(data: BlobPart, type: string, filename: string) {
@@ -113,9 +113,7 @@ export default function ReportsPage() {
   // ---------- EXPORT: CSV (Excel) ----------
   function exportCSV() {
     try {
-      const csv = [headers.join(","), ...rows.map((r) => r.map(escapeCSV).join(","))].join(
-        "\r\n"
-      );
+      const csv = [headers.join(","), ...rows.map((r) => r.map(escapeCSV).join(","))].join("\r\n");
       downloadBlob(csv, "text/csv;charset=utf-8;", `report-${activeTab}-${nowStamp()}.csv`);
       toast.success("Excel (CSV) exported.");
     } catch (e) {
@@ -132,17 +130,22 @@ export default function ReportsPage() {
     return s;
   }
 
-  // ---------- EXPORT: PDF (jsPDF + autotable) ----------
+  // ---------- EXPORT: PDF (typed dynamic imports) ----------
   async function exportPDF() {
     try {
-      // dynamic import so it runs only on client
-      const jsPDFMod = await import("jspdf");
+      const { jsPDF } = await import("jspdf");
       const autoTableMod = await import("jspdf-autotable");
+      type AutoTable = (
+        doc: import("jspdf").jsPDF,
+        options: import("jspdf-autotable").UserOptions
+      ) => void;
 
-      // jsPDF constructor could be at .jsPDF or .default depending on bundler
-      const jsPDFCtor = (jsPDFMod as any).jsPDF ?? (jsPDFMod as any).default;
-      const doc = new jsPDFCtor({ unit: "pt", format: "a4" });
-      const autoTable = (autoTableMod as any).default;
+      // Support both ESM default and named export shapes without `any`
+      const autoTableFn =
+        (autoTableMod as { default?: AutoTable }).default ??
+        (autoTableMod as unknown as { autoTable: AutoTable }).autoTable;
+
+      const doc = new jsPDF({ unit: "pt", format: "a4" });
 
       // Title
       doc.setFont("helvetica", "bold");
@@ -154,7 +157,7 @@ export default function ReportsPage() {
       doc.setTextColor(90);
       doc.text(`Generated: ${new Date().toLocaleString("en-IN")}`, 40, 58);
 
-      autoTable(doc, {
+      autoTableFn(doc, {
         startY: 80,
         head: [headers],
         body: rows,
@@ -187,11 +190,7 @@ export default function ReportsPage() {
     const cls = low
       ? "bg-red-500/10 text-red-700 dark:text-red-300 border border-red-500/20"
       : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20";
-    return (
-      <span className={`px-2 py-1 text-xs rounded-full ${cls}`}>
-        {low ? "Low Stock" : "In Stock"}
-      </span>
-    );
+    return <span className={`px-2 py-1 text-xs rounded-full ${cls}`}>{low ? "Low Stock" : "In Stock"}</span>;
   };
 
   return (
@@ -212,7 +211,7 @@ export default function ReportsPage() {
           >
             Export
             <svg width="16" height="16" viewBox="0 0 20 20" className="opacity-90">
-              <path fill="currentColor" d="M5.23 7.21L10 12l4.77-4.79-1.42-1.42L10 9.17 6.65 5.79 5.23 7.21z"/>
+              <path fill="currentColor" d="M5.23 7.21L10 12l4.77-4.79-1.42-1.42L10 9.17 6.65 5.79 5.23 7.21z" />
             </svg>
           </button>
           {openExport && (
@@ -299,9 +298,7 @@ export default function ReportsPage() {
               reportData.sales.map((r, idx) => (
                 <tr key={idx} className="hover:bg-muted/40">
                   <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{r.date}</td>
-                  <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">
-                    {formatCurrency(r.revenue)}
-                  </td>
+                  <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{formatCurrency(r.revenue)}</td>
                   <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{r.orders}</td>
                 </tr>
               ))}
@@ -311,9 +308,7 @@ export default function ReportsPage() {
                 <tr key={idx} className="hover:bg-muted/40">
                   <td className="px-4 sm:px-6 py-4 text-sm font-medium text-foreground whitespace-nowrap">{r.id}</td>
                   <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{r.customer}</td>
-                  <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">
-                    {formatCurrency(r.amount)}
-                  </td>
+                  <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{formatCurrency(r.amount)}</td>
                   <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
                     <StatusBadge status={r.status} />
                   </td>
@@ -323,9 +318,7 @@ export default function ReportsPage() {
             {activeTab === "inventory" &&
               reportData.inventory.map((r, idx) => (
                 <tr key={idx} className="hover:bg-muted/40">
-                  <td className="px-4 sm:px-6 py-4 text-sm font-medium text-foreground whitespace-nowrap">
-                    {r.product}
-                  </td>
+                  <td className="px-4 sm:px-6 py-4 text-sm font-medium text-foreground whitespace-nowrap">{r.product}</td>
                   <td className="px-4 sm:px-6 py-4 text-sm text-foreground whitespace-nowrap">{r.stock}</td>
                   <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
                     <StockBadge low={r.lowStock} />

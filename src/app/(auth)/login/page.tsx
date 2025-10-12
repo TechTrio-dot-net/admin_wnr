@@ -9,12 +9,21 @@ import {
   sendSignInLinkToEmail,
   isSignInWithEmailLink,
   signInWithEmailLink,
+  setPersistence,
+  browserLocalPersistence,
   ConfirmationResult,
 } from "firebase/auth";
 import { auth } from "@/lib/firebaseClient";
-import { useRouter } from "next/navigation"; // 👈 import router
+import { useRouter } from "next/navigation";
 
-// ---------- helpers ----------
+/* ---------------- window augmentation ---------------- */
+declare global {
+  interface Window {
+    __recaptchaVerifier?: RecaptchaVerifier | null;
+  }
+}
+
+/* ---------------- helpers ---------------- */
 const toE164 = (raw: string) => {
   const digits = (raw || "").replace(/\D/g, "");
   if (!digits) return "";
@@ -23,9 +32,43 @@ const toE164 = (raw: string) => {
   return `+${digits}`;
 };
 
+type FirebaseAuthLikeError = { code?: string; message?: string };
+function isFirebaseAuthLikeError(e: unknown): e is FirebaseAuthLikeError {
+  return typeof e === "object" && e !== null && ("code" in e || "message" in e);
+}
+
+const errorMsg = (e: unknown) => {
+  const code = isFirebaseAuthLikeError(e)
+    ? String(e.code ?? "").replace("auth/", "")
+    : "";
+
+  switch (code) {
+    case "missing-phone-number":
+    case "invalid-phone-number":
+      return "Enter a valid phone number.";
+    case "too-many-requests":
+      return "Too many attempts. Please wait a bit and try again.";
+    case "quota-exceeded":
+      return "SMS quota exceeded. Try again later.";
+    case "invalid-verification-code":
+      return "Invalid OTP. Please check and try again.";
+    case "session-expired":
+      return "Session expired. Please resend OTP.";
+    case "invalid-email":
+      return "Enter a valid email address.";
+    case "wrong-password":
+      return "Incorrect password.";
+    case "user-not-found":
+      return "No account found for this email.";
+    default:
+      return isFirebaseAuthLikeError(e) && e.message
+        ? e.message
+        : "Something went wrong. Please try again.";
+  }
+};
+
 function createFreshRecaptcha(containerId = "recaptcha-container") {
   if (typeof window === "undefined") return null;
-  const w = window as any;
 
   let el = document.getElementById(containerId);
   if (!el) {
@@ -35,38 +78,56 @@ function createFreshRecaptcha(containerId = "recaptcha-container") {
     document.body.appendChild(el);
   }
 
-  if (w.__recaptchaVerifier) {
+  // Clear an existing verifier if present
+  if (window.__recaptchaVerifier) {
     try {
-      w.__recaptchaVerifier.clear();
-    } catch {}
-    w.__recaptchaVerifier = null;
+      window.__recaptchaVerifier.clear();
+    } catch {
+      // no-op
+    }
+    window.__recaptchaVerifier = null;
   }
 
-  w.__recaptchaVerifier = new RecaptchaVerifier(auth, containerId, { size: "invisible" });
-  return w.__recaptchaVerifier as RecaptchaVerifier;
+  // Create invisible verifier
+  window.__recaptchaVerifier = new RecaptchaVerifier(auth, containerId, {
+    size: "invisible",
+  });
+
+  return window.__recaptchaVerifier as RecaptchaVerifier;
 }
 
-// ---------- page ----------
+/* ---------------- page ---------------- */
 export default function LoginPage() {
-  const router = useRouter(); // 👈 init router
+  const router = useRouter();
+
   const [tab, setTab] = useState<"phone" | "email">("phone");
 
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [cooldown, setCooldown] = useState(0);
+  const [busySend, setBusySend] = useState(false);
+  const [busyVerify, setBusyVerify] = useState(false);
   const confirmRef = useRef<ConfirmationResult | null>(null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [useEmailOtp, setUseEmailOtp] = useState(false);
+  const [busyEmail, setBusyEmail] = useState(false);
 
+  // Use device language, persist sessions
+  useEffect(() => {
+    auth.useDeviceLanguage();
+    setPersistence(auth, browserLocalPersistence).catch(() => {});
+  }, []);
+
+  // cooldown timer
   useEffect(() => {
     if (cooldown <= 0) return;
     const t = setInterval(() => setCooldown((c) => (c > 0 ? c - 1 : 0)), 1000);
     return () => clearInterval(t);
   }, [cooldown]);
 
-  // complete email magic-link if returning via link
+  // Complete email magic link if returning via link
   useEffect(() => {
     if (typeof window === "undefined") return;
     const completeEmailLink = async () => {
@@ -79,9 +140,9 @@ export default function LoginPage() {
         await signInWithEmailLink(auth, stored, window.location.href);
         window.localStorage.removeItem("emailForSignIn");
         toast.success("Email OTP verified — you’re in!");
-        router.push("/"); // 👈 redirect to home
-      } catch (e: any) {
-        toast.error(e?.message || "Email OTP verification failed");
+        router.push("/");
+      } catch (e: unknown) {
+        toast.error(errorMsg(e));
       } finally {
         toast.dismiss();
       }
@@ -89,10 +150,13 @@ export default function LoginPage() {
     completeEmailLink();
   }, [router]);
 
-  // phone: send OTP
+  // PHONE: send OTP
   const sendPhoneOtp = async () => {
+    if (busySend) return;
     const normalized = toE164(phone);
-    if (!/^\+\d{10,15}$/.test(normalized)) return toast.error("Enter a valid phone number");
+    if (!/^\+\d{10,15}$/.test(normalized)) return toast.error("Enter a valid phone number.");
+
+    setBusySend(true);
     toast.loading("Preparing verification…");
     try {
       const verifier = createFreshRecaptcha();
@@ -100,77 +164,116 @@ export default function LoginPage() {
       confirmRef.current = conf;
       setCooldown(60);
       toast.success("OTP sent to your phone");
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to send OTP");
+    } catch (e: unknown) {
+      toast.error(errorMsg(e));
     } finally {
       toast.dismiss();
+      setBusySend(false);
     }
   };
 
-  // phone: verify
+  // PHONE: verify OTP
   const verifyPhoneOtp = async () => {
+    if (busyVerify) return;
     const code = otp.join("");
     if (code.length !== 6) return toast.error("Enter the 6-digit code");
     if (!confirmRef.current) return toast.error("Session expired. Please resend OTP.");
+
+    setBusyVerify(true);
     toast.loading("Verifying code…");
     try {
       await confirmRef.current.confirm(code);
       toast.success("Phone verified — you’re in!");
-      router.push("/"); // 👈 redirect to home
-    } catch (e: any) {
-      toast.error(e?.message || "Invalid or expired OTP");
+      router.push("/");
+    } catch (e: unknown) {
+      toast.error(errorMsg(e));
     } finally {
       toast.dismiss();
+      setBusyVerify(false);
     }
   };
 
-  // email: password
+  // EMAIL: password sign-in
   const emailPasswordSignIn = async () => {
+    if (busyEmail) return;
     if (!email || !password) return toast.error("Enter email and password");
+    setBusyEmail(true);
     toast.loading("Signing in…");
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
       toast.success("Signed in successfully");
-      router.push("/"); // 👈 redirect to home
-    } catch (e: any) {
-      toast.error(e?.message || "Sign-in failed");
+      router.push("/");
+    } catch (e: unknown) {
+      toast.error(errorMsg(e));
     } finally {
       toast.dismiss();
+      setBusyEmail(false);
     }
   };
 
-  // email: OTP (magic link)
+  // EMAIL: OTP (magic link)
   const emailOtpSignIn = async () => {
+    if (busyEmail) return;
     if (!email) return toast.error("Enter your email");
-    const actionCodeSettings = {
-      url: process.env.NEXT_PUBLIC_EMAIL_LINK_URL || window.location.origin + "/(auth)/login",
-      handleCodeInApp: true,
-    };
+    const url =
+      process.env.NEXT_PUBLIC_EMAIL_LINK_URL ||
+      (typeof window !== "undefined"
+        ? new URL("/(auth)/login", window.location.origin).toString()
+        : "");
+    const actionCodeSettings = { url, handleCodeInApp: true };
+
+    setBusyEmail(true);
     toast.loading("Sending secure sign-in link…");
     try {
       await sendSignInLinkToEmail(auth, email.trim(), actionCodeSettings);
       window.localStorage.setItem("emailForSignIn", email.trim());
       toast.success("Check your inbox for the sign-in link");
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to send link");
+    } catch (e: unknown) {
+      toast.error(errorMsg(e));
     } finally {
       toast.dismiss();
+      setBusyEmail(false);
     }
   };
 
+  // OTP input helpers
   const setOtpBox = (i: number, v: string) => {
     if (!/^\d?$/.test(v)) return;
     const copy = [...otp];
     copy[i] = v;
     setOtp(copy);
+
+    // auto focus next
     if (v && i < 5) (document.getElementById(`otp-${i + 1}`) as HTMLInputElement | null)?.focus();
+
+    // auto-verify once all 6 digits are present
+    const full = copy.join("");
+    if (full.length === 6 && full.split("").every((d) => d !== "")) {
+      verifyPhoneOtp();
+    }
+  };
+
+  const onOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const data = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (!data) return;
+    const next = data.split("").concat(Array(6).fill("")).slice(0, 6);
+    setOtp(next);
+    // focus last box
+    const last = next.findLastIndex((d) => d !== "");
+    const idx = Math.max(last, 0);
+    setTimeout(() => {
+      (document.getElementById(`otp-${idx}`) as HTMLInputElement | null)?.focus();
+    }, 0);
+    if (next.join("").length === 6) verifyPhoneOtp();
   };
 
   return (
     <div className="min-h-screen grid place-items-center p-6">
       <div className="w-full max-w-md rounded-2xl border p-6 shadow-sm border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <h1 className="text-2xl font-semibold">Login</h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-5">Sign in with your phone or email.</p>
+        <p className="text-sm text-gray-500 dark:text-gray-400 mb-5">
+          Sign in with your phone or email.
+        </p>
 
         {/* tabs */}
         <div className="mb-5 grid grid-cols-2 rounded-lg overflow-hidden border border-gray-200 dark:border-slate-800">
@@ -181,6 +284,7 @@ export default function LoginPage() {
                 ? "bg-gray-900 text-white dark:bg-white dark:text-black"
                 : "bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-gray-200"
             }`}
+            aria-pressed={tab === "phone"}
           >
             Phone
           </button>
@@ -191,6 +295,7 @@ export default function LoginPage() {
                 ? "bg-gray-900 text-white dark:bg-white dark:text-black"
                 : "bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-gray-200"
             }`}
+            aria-pressed={tab === "email"}
           >
             Email
           </button>
@@ -211,19 +316,21 @@ export default function LoginPage() {
             </label>
 
             {/* Invisible reCAPTCHA target */}
-            <div id="recaptcha-container" />
+            <div id="recaptcha-container" aria-hidden="true" />
 
             <button
               onClick={sendPhoneOtp}
-              className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black"
+              disabled={busySend}
+              className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black disabled:opacity-60"
             >
-              Send OTP
+              {busySend ? "Sending…" : "Send OTP"}
             </button>
 
             <div className="mt-2">
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
                 Enter the 6-digit code sent to <b>{phone ? toE164(phone) : "your number"}</b>.
               </p>
+
               <div className="flex gap-2">
                 {otp.map((d, i) => (
                   <input
@@ -234,6 +341,7 @@ export default function LoginPage() {
                     maxLength={1}
                     value={d}
                     onChange={(e) => setOtpBox(i, e.target.value)}
+                    onPaste={onOtpPaste}
                     onKeyDown={(e) => {
                       if (e.key === "Backspace" && !otp[i] && i > 0) {
                         (document.getElementById(`otp-${i - 1}`) as HTMLInputElement | null)?.focus();
@@ -246,12 +354,13 @@ export default function LoginPage() {
               <div className="mt-3 flex items-center gap-3">
                 <button
                   onClick={verifyPhoneOtp}
-                  className="rounded-xl px-4 py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black"
+                  disabled={busyVerify}
+                  className="rounded-xl px-4 py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black disabled:opacity-60"
                 >
-                  Verify & Continue
+                  {busyVerify ? "Verifying…" : "Verify & Continue"}
                 </button>
                 <button
-                  disabled={cooldown > 0}
+                  disabled={cooldown > 0 || busySend}
                   onClick={sendPhoneOtp}
                   className="text-sm underline disabled:no-underline disabled:text-gray-400"
                 >
@@ -302,16 +411,18 @@ export default function LoginPage() {
             {useEmailOtp ? (
               <button
                 onClick={emailOtpSignIn}
-                className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black"
+                disabled={busyEmail}
+                className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black disabled:opacity-60"
               >
-                Send sign-in link
+                {busyEmail ? "Sending…" : "Send sign-in link"}
               </button>
             ) : (
               <button
                 onClick={emailPasswordSignIn}
-                className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black"
+                disabled={busyEmail}
+                className="w-full rounded-xl py-2 font-medium bg-gray-900 text-white dark:bg-white dark:text-black disabled:opacity-60"
               >
-                Sign in
+                {busyEmail ? "Signing in…" : "Sign in"}
               </button>
             )}
 
